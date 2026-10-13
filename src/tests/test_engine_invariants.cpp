@@ -1,0 +1,170 @@
+#include <simd_mc/simd_mc.hpp>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <utility>
+
+using namespace simd_mc;
+
+static uint32_t scalar_hash(uint64_t counter, uint32_t key) {
+    uint32_t lo = uint32_t(counter), hi = uint32_t(counter >> 32);
+    for (int round = 0; round < 10; ++round) {
+        uint64_t product = uint64_t(lo) * 0xD2511F53u;
+        uint32_t next_lo = uint32_t(product >> 32) ^ hi ^ key;
+        hi = uint32_t(product);
+        lo = next_lo;
+        key += 0x9E3779B9u;
+    }
+    return lo;
+}
+
+struct CountingRng {
+    int* normals;
+    int* uniforms;
+    FloatV next_normal() { ++*normals; return FloatV(0.0f); }
+    FloatV next_uniform() { ++*uniforms; return FloatV(0.5f); }
+};
+
+template <typename Barrier>
+static std::pair<int, int> count_draws(Barrier barrier) {
+    int normals = 0, uniforms = 0;
+    models::GBM model{.volatility = 0.0f};
+    model.set_timestep(0.2f);
+    MonteCarloEngine<FloatV, models::GBM, Barrier, payoffs::Call,
+        refill::Independent, compaction::EveryStep, CountingRng> engine(
+        model, barrier, payoffs::Call{}, refill::Independent{.total_steps = 5},
+        compaction::EveryStep{}, CountingRng{&normals, &uniforms});
+    auto result = engine.run(1, 5, 0.2f, 1.0f);
+    assert(result.paths_simulated == 1 && !result.truncated);
+    return {normals, uniforms};
+}
+
+int main() {
+    assert(count_draws(barriers::DownAndOut{.level = 80.0f})
+        == std::pair(5, 0));
+    assert(count_draws(barriers::DownAndOutBridge{.level = 80.0f, .vol = .2f})
+        == std::pair(5, 5));
+    // Final-step knock-outs, SIMD tails, and parallel chunk boundaries must
+    // all count exactly the requested number of samples.
+    for (int paths : {1, 7, 8, 9, 4097, 8193}) {
+        auto config = SimConfig{.initial_spot = 100.0f, .n_paths = paths,
+            .n_steps = 1, .T = 1.0f, .n_threads = 4};
+        auto dead = price(models::GBM{.volatility = 0.0f},
+            barriers::DownAndOut{.level = 200.0f},
+            payoffs::Call{.strike = 50.0f}, config);
+        assert(dead.paths_simulated == paths && !dead.truncated);
+        assert(dead.price == 0 && dead.std_error == 0);
+        auto live = price(models::GBM{.volatility = 0.0f},
+            barriers::DownAndOut{.level = 1.0f},
+            payoffs::Call{.strike = 50.0f}, config);
+        assert(live.paths_simulated == paths && !live.truncated);
+        assert(live.price > 0 && std::isfinite(live.std_error));
+    }
+    for (int threshold : {1, 8}) {
+        auto config = SimConfig{.n_paths = 17, .n_steps = 5,
+            .n_threads = 4, .compaction_threshold = threshold};
+        auto result = price(models::GBM{.volatility = .2f},
+            barriers::DownAndOut{.level = 95.0f},
+            payoffs::Put{}, config);
+        assert(result.paths_simulated == 17 && !result.truncated);
+    }
+    auto initially_dead = price(models::GBM{.volatility = .2f},
+        barriers::DownAndOut{.level = 120.0f}, payoffs::Call{},
+        SimConfig{.n_paths = 17, .n_steps = 5, .n_threads = 4});
+    assert(initially_dead.paths_simulated == 17);
+    assert(initially_dead.price == 0.0 && initially_dead.std_error == 0.0);
+
+    auto parallel_config = SimConfig{.n_paths = 10'003, .n_steps = 63,
+        .n_threads = 4};
+    auto once = price(models::GBM{.volatility = .2f},
+        barriers::DownAndOut{.level = 95.0f}, payoffs::Call{}, parallel_config);
+    auto twice = price(models::GBM{.volatility = .2f},
+        barriers::DownAndOut{.level = 95.0f}, payoffs::Call{}, parallel_config);
+    assert(once.paths_simulated == parallel_config.n_paths);
+    assert(once.price == twice.price && once.std_error == twice.std_error);
+
+    SimulationResult first{.price = 9.0, .paths_simulated = 2,
+        .welford_mean = 10.0, .welford_m2 = 8.0, .discount_factor = .9,
+        .live_lane_steps = 2, .issued_lane_steps = 4};
+    SimulationResult second{.price = 18.0, .paths_simulated = 2,
+        .welford_mean = 20.0, .welford_m2 = 8.0, .discount_factor = .9,
+        .live_lane_steps = 8, .issued_lane_steps = 8};
+    auto merged = welford_merge(first, second);
+    assert(merged.paths_simulated == 4);
+    assert(std::abs(merged.price - 13.5) < 1e-12);
+    assert(std::abs(merged.welford_m2 - 116.0) < 1e-12);
+    assert(std::abs(merged.lane_utilisation - 10.0 / 12.0) < 1e-12);
+
+    // The SIMD round and counter carry must agree with scalar Philox.
+    for (uint64_t start : {0ull, 0xfffffffcull, 0x12345678fffffff9ull}) {
+        rng::Philox<FloatV> rng(123456789u);
+        rng.counter_ = start;
+        for (int batch = 0; batch < 8; ++batch) {
+            auto actual = rng.next_uniform();
+            for (std::size_t lane = 0; lane < FloatV::size(); ++lane) {
+                uint32_t bits = scalar_hash(start + batch * FloatV::size() + lane,
+                                            123456789u) | 1u;
+                float expected = float(bits) * (1.0f / 4294967296.0f);
+                assert(actual[lane] == expected);
+            }
+        }
+    }
+
+    if constexpr (FloatV::size() == 8) {
+        // All possible AVX2 lane masks preserve survivor order and metadata.
+        for (unsigned bits = 0; bits < 256; ++bits) {
+            LaneRegister<FloatV> lanes;
+            lanes.clear();
+            for (unsigned i = 0; i < 8; ++i) {
+                lanes.spot[i] = float(i + 10);
+                lanes.survival_weight[i] = float(i + 20);
+                lanes.steps_remaining[i] = int(i + 30);
+                lanes.path_id[i] = i + 40;
+                lanes.partner_lane[i] = int(7 - i);
+                lanes.role[i] = LaneRole::Independent;
+                lanes.needs_refill[i] = (bits & (1u << i)) == 0;
+            }
+            compaction::detail::compact_lanes(lanes);
+            unsigned j = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                if (bits & (1u << i)) {
+                    assert(lanes.spot[j] == float(i + 10));
+                    assert(lanes.survival_weight[j] == float(i + 20));
+                    assert(lanes.steps_remaining[j] == int(i + 30));
+                    assert(lanes.path_id[j] == i + 40);
+                    assert(lanes.partner_lane[j] == -1);
+                    assert(lanes.alive[j] && !lanes.needs_refill[j]);
+                    ++j;
+                }
+            }
+            for (; j < 8; ++j) {
+                assert(lanes.spot[j] == 0 && lanes.steps_remaining[j] == 0);
+                assert(lanes.path_id[j] == 0 && lanes.partner_lane[j] == -1);
+                assert(!lanes.alive[j] && lanes.needs_refill[j]);
+            }
+        }
+        for (unsigned bits = 0; bits < 256; ++bits) {
+            LaneRegister<FloatV, false, false> lanes;
+            lanes.clear();
+            for (unsigned i = 0; i < 8; ++i) {
+                lanes.spot[i] = float(i + 10);
+                lanes.steps_remaining[i] = int(i + 30);
+                lanes.needs_refill[i] = (bits & (1u << i)) == 0;
+            }
+            compaction::detail::compact_lanes(lanes);
+            unsigned j = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                if (bits & (1u << i)) {
+                    assert(lanes.spot[j] == float(i + 10));
+                    assert(lanes.steps_remaining[j] == int(i + 30));
+                    ++j;
+                }
+            }
+            for (; j < 8; ++j)
+                assert(lanes.spot[j] == 0 && lanes.steps_remaining[j] == 0);
+        }
+    }
+}

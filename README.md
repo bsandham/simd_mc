@@ -12,13 +12,14 @@ A header-only C++23 library that prices barrier options via Monte Carlo simulati
 | Vectorised `log()` - IEEE 754 decomposition, (m-1)/(m+1) rational polynomial | Yes |
 | Vectorised `sincos()` - quadrant-based minimax polynomial | Yes |
 | Vectorised Philox-2x32-10 RNG | Yes, `vpmuludq` + `vpxord` |
+| Skip unused uniforms for discrete barriers | Yes |
 | SIMD step counter - `IntV` register | Yes, `vpcmpd` + masked `vpsubd` |
 | Zero-cost bit reinterpretation - `__builtin_bit_cast` | Yes, compiles to `ret` |
 | SIMD floor | Yes, `vcvttps2dq` + `vcvtdq2ps` + masked `vsubps` |
-| AVX-512 `VCOMPRESSPS` compaction (portable AVX2 fallback) | Yes |
+| AVX-512 `VCOMPRESSPS` and table-driven AVX2 compaction | Yes |
 | OpenMP multi-threading with Chan's parallel Welford merge | Yes |
 | Brownian bridge barrier correction (compile-time toggle via `if constexpr`) | Yes |
-| Antithetic variance reduction in recovered lanes | Yes |
+| Sign-flipped normal draws in recovered lanes | Yes |
 | Adaptive compaction threshold | Yes |
 | Welford's online variance (numerically stable std error) | Yes |
 | Truncation detection (`result.truncated` flag) | Yes |
@@ -47,7 +48,7 @@ auto result = simd_mc::price(
 );
 // result.price            - discounted option value
 // result.std_error        - Monte Carlo standard error
-// result.paths_simulated  - number of completed paths
+// result.paths_simulated  - exactly the requested number of paths
 // result.lane_utilisation - avg% of live SIMD lanes
 ```
 
@@ -63,8 +64,38 @@ auto result = simd_mc::price(
 | `T` | `float` | Time to maturity in years |
 | `risk_free_rate` | `float` | Annualised r |
 | `n_threads` | `int` | Thread count (0 = auto-detect hardware cores) |
+| `compaction_threshold` | `int` | 0 = tuned default; positive value overrides it |
 
 </div>
+
+### Compatible quote batches
+
+Discrete single-barrier calls and puts with the same GBM parameters, initial spot,
+maturity and monitoring grid can share each SIMD path:
+
+```cpp
+std::array quotes{
+    simd_mc::BatchQuote{.barrier = 80.0f, .strike = 90.0f},
+    simd_mc::BatchQuote{.barrier = 85.0f, .strike = 100.0f}
+};
+auto batch = simd_mc::price_batch(
+    simd_mc::models::GBM{.volatility = 0.20f}, quotes,
+    simd_mc::SimConfig{.n_paths = 100'000, .n_steps = 252});
+// batch.quotes[i] contains price, standard error and full path count.
+```
+
+Pass a span of portfolio weights as the fourth argument to obtain
+`batch.portfolio`. Its standard error is computed from pathwise portfolio
+payoffs, so it includes covariance between quotes that share random paths.
+The batch API supports discrete monitoring only; Brownian-bridge contracts
+continue to use `price()`.
+
+`price_conditional_last_step()` is an opt-in estimator for built-in GBM,
+discrete single barriers and European calls/puts. It integrates the last
+transition in double precision after the SIMD simulation of earlier dates.
+With one monitoring date, that opt-in estimator integrates the full step.
+On the measured workloads its CDF cost outweighed the variance reduction,
+so `price()` remains the default.
 
 ### Model Policies
 
@@ -171,6 +202,18 @@ grep -c "call.*cosf" output.s    # Should be 0
 ---
 
 ## Results
+
+The current GCC 16.1/AVX2 build on an Intel i5-14600KF measured 100,000
+paths per quote. Eight compatible 252-step discrete quotes took 76.4 ms in
+one shared SIMD batch versus 694.5 ms as eight separate one-thread prices
+(median of three runs, 9.1x). One 200,000-path, 252-step down-and-out quote
+took 82.5 ms with one thread and 8.7 ms with 20 threads. These are workload
+measurements, not guaranteed speedups for other contracts. The optional
+last-step conditional estimator was slower at equal estimated precision on
+the tested multi-step contracts, so the default pricing API leaves it off.
+Run `benchmark_optimisations` and `benchmark_threshold` to reproduce the
+current sweeps. The tables below are historical results from an earlier
+version and machine.
 
 ### Test Environment
 
@@ -349,7 +392,7 @@ Adding a new model (e.g. Heston, local vol) is easy as you just need to write on
 ### Requirements
 - GCC 11+ (has `std::experimental::simd` in libstdc++)
 - C++23 mode (`-std=c++23`)
-- OpenMP (`-fopenmp`)
+- OpenMP (`-fopenmp`) for parallel pricing; CMake falls back to serial pricing when unavailable
 
 ### Compile
 ```bash
@@ -359,10 +402,10 @@ g++ -std=c++23 -O3 -march=native -fopenmp -I src src/main.cpp -o main -lm
 # CMake (MSYS2/MinGW)
 mkdir -p out/build && cd out/build
 cmake ../.. && ninja
+# Use -DSIMD_MC_ENABLE_OPENMP=OFF to build the serial fallback.
 
 # Run tests
-./test_vanilla
-./test_barrier
+ctest --output-on-failure
 ```
 
 ### Project Structure

@@ -9,6 +9,9 @@
 #include "../refill/policies.hpp"
 #include "../compaction/strategies.hpp"
 #include "../rng/philox.hpp"
+#include "../models/gbm.hpp"
+#include "../barriers/single_barrier.hpp"
+#include "../payoffs/european.hpp"
 #include <algorithm>
 #include <vector>
 #include <cmath>
@@ -19,8 +22,8 @@
 
 namespace simd_mc {
 
-template <typename Model, typename Barrier, typename PayoffFn>
-SimulationResult price(
+template <bool ConditionalFinalStep, typename Model, typename Barrier, typename PayoffFn>
+SimulationResult price_impl(
     Model    model,
     Barrier  barrier,
     PayoffFn payoff,
@@ -28,28 +31,42 @@ SimulationResult price(
 ) {
     using V = FloatV;
 
+    if (config.n_paths <= 0 || config.n_steps <= 0) return {};
+    if constexpr (requires { barrier.initially_alive(config.initial_spot); }) {
+        if (!barrier.initially_alive(config.initial_spot)) {
+            return {.paths_simulated = config.n_paths,
+                    .discount_factor = config.discount_factor()};
+        }
+    }
     model.set_timestep(config.dt());
 
-    int n_threads = config.thread_count();
-    int paths_per_thread = config.n_paths / n_threads;
-    int remainder = config.n_paths % n_threads;
+    int n_threads = 1;
+#ifdef _OPENMP
+    n_threads = std::min(config.thread_count(), omp_get_max_threads());
+    if (config.n_threads == 0 && config.n_paths < 8192) n_threads = 1;
+#endif
+    n_threads = std::max(1, std::min(n_threads, config.n_paths));
+    // Chunk IDs also key the RNG, so worker scheduling does not change the
+    // result. Several chunks per worker balance asymmetric barrier lifetimes.
+    int n_chunks = std::max(1, std::min(n_threads * 4,
+        1 + (config.n_paths - 1) / 4096));
+    int paths_per_chunk = config.n_paths / n_chunks;
+    int remainder = config.n_paths % n_chunks;
 
     float dt = config.dt();
     float discount = config.discount_factor();
 
-    std::vector<SimulationResult> partial(n_threads);
+    std::vector<SimulationResult> partial(n_chunks);
 
     #ifdef _OPENMP
     #pragma omp parallel num_threads(n_threads)
     #endif
     {
         #ifdef _OPENMP
-        int tid = omp_get_thread_num();
-        #else
-        int tid = 0;
+        #pragma omp for schedule(dynamic, 1)
         #endif
-
-        int my_paths = paths_per_thread + (tid < remainder ? 1 : 0);
+        for (int chunk = 0; chunk < n_chunks; ++chunk) {
+        int my_paths = paths_per_chunk + (chunk < remainder ? 1 : 0);
 
         refill::AntitheticPreferred refill_policy{
             .initial_spot = config.initial_spot,
@@ -57,65 +74,58 @@ SimulationResult price(
         };
 
         compaction::Adaptive compact_strategy{
-            .threshold = std::max(1, static_cast<int>(V::size()) / 4)
+            .threshold = std::clamp(config.compaction_threshold > 0
+                ? config.compaction_threshold : (config.n_steps >= 128 ? 1 : 2),
+                1, static_cast<int>(V::size()))
         };
 
-        rng::Philox<V> random_engine(static_cast<uint32_t>(42 + tid * 1000003));
+        rng::Philox<V> random_engine(static_cast<uint32_t>(42u + static_cast<uint32_t>(chunk) * 1000003u));
 
         auto engine = MonteCarloEngine<
             V, Model, Barrier, PayoffFn,
             refill::AntitheticPreferred,
             compaction::Adaptive,
-            rng::Philox<V>
+            rng::Philox<V>,
+            ConditionalFinalStep,
+            false,
+            false
         >(model, barrier, payoff, refill_policy, compact_strategy, random_engine);
 
-        partial[tid] = engine.run(my_paths, config.n_steps, dt, discount);
-    }
-
-    // all partial results have undiscounted welford_mean/m2 and discounted price/std_error. we merge the undiscounted stats
-    double merged_mean = 0.0;
-    double merged_m2   = 0.0;
-    int    merged_n    = 0;
-    double total_util  = 0.0;
-    bool   any_trunc   = false;
-
-    for (int t = 0; t < n_threads; ++t) {
-        const auto& p = partial[t];
-        if (p.paths_simulated == 0) continue;
-
-        int n_a = merged_n;
-        int n_b = p.paths_simulated;
-        int n_ab = n_a + n_b;
-
-        if (n_a == 0) {
-            merged_mean = p.welford_mean;
-            merged_m2   = p.welford_m2;
-        } else {
-            double delta = p.welford_mean - merged_mean;
-            merged_mean += delta * n_b / n_ab;
-            merged_m2  += p.welford_m2
-                        + delta * delta * static_cast<double>(n_a)
-                          * static_cast<double>(n_b) / n_ab;
+        partial[chunk] = engine.run(my_paths, config.n_steps, dt, discount);
         }
-
-        merged_n   = n_ab;
-        total_util += p.lane_utilisation * p.paths_simulated;
-        any_trunc   = any_trunc || p.truncated;
     }
 
-    double variance = (merged_n > 1) ? merged_m2 / (merged_n - 1) : 0.0;
-    double std_err  = (merged_n > 1) ? std::sqrt(variance / merged_n) : 0.0;
-    double util     = (merged_n > 0) ? total_util / merged_n : 0.0;
+    SimulationResult merged;
+    for (const auto& p : partial) merged = welford_merge(merged, p);
+    return merged;
+}
 
-    return SimulationResult{
-        .price            = merged_mean * discount,
-        .std_error        = std_err * discount,
-        .paths_simulated  = merged_n,
-        .lane_utilisation = util,
-        .truncated        = any_trunc,
-        .welford_mean     = merged_mean,
-        .welford_m2       = merged_m2
-    };
+template <typename Model, typename Barrier, typename PayoffFn>
+SimulationResult price(Model model, Barrier barrier, PayoffFn payoff, SimConfig config) {
+    return price_impl<false>(model, barrier, payoff, config);
+}
+
+/// An opt-in conditional Monte Carlo estimator for discrete single barriers.
+/// It simulates all but the final monitoring step through the SIMD engine,
+/// then integrates that last GBM transition in double precision.
+template <barriers::Direction Dir, payoffs::OptionType Type>
+SimulationResult price_conditional_last_step(
+    models::GBM model, barriers::SingleBarrier<Dir, false> barrier,
+    payoffs::European<Type> payoff, SimConfig config) {
+    if (config.n_steps < 1) return price(model, barrier, payoff, config);
+    if (config.n_steps == 1) {
+        if (config.n_paths <= 0) return {};
+        const double undisc = barrier.initially_alive(config.initial_spot)
+            ? detail::conditional_final_payoff(config.initial_spot, model,
+                                               barrier, payoff, config.dt())
+            : 0.0;
+        const double discount = config.discount_factor();
+        return {.price = undisc * discount,
+                .paths_simulated = config.n_paths,
+                .welford_mean = undisc,
+                .discount_factor = discount};
+    }
+    return price_impl<true>(model, barrier, payoff, config);
 }
 
 } // namespace simd_mc

@@ -9,8 +9,14 @@ enum class Direction { Down, Up };
 
 template <Direction Dir, bool UseBridgeCorrection = false>
 struct SingleBarrier {
+    static constexpr bool uses_uniforms = UseBridgeCorrection;
     float level = 0.0f;
     float vol   = 0.0f;
+
+    [[nodiscard]] bool initially_alive(float spot) const {
+        if constexpr (Dir == Direction::Down) return spot > level;
+        else return spot < level;
+    }
 
     template <typename V>
     [[nodiscard]] auto check(

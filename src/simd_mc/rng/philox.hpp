@@ -7,6 +7,9 @@
 
 #include "../core/simd_compat.hpp"
 #include <cstdint>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 
 namespace simd_mc::rng {
 
@@ -17,7 +20,19 @@ namespace detail {
 /// vectorised widening multiply: a[i] * b > (hi[i], lo[i]) for all lanes
 /// compiles to vpmuludq + vpsrlq + vpshufd (handles evn/odd lanes)
 inline void mulhilo(U32V a, uint32_t b, U32V& out_hi, U32V& out_lo) {
-    // GCC auto-vectorises this into vpmuludq w/ lane shuffling
+#ifdef __AVX2__
+    if constexpr (U32V::size() == 8) {
+        const auto av = __builtin_bit_cast(__m256i, a);
+        const auto bv = _mm256_set1_epi32(static_cast<int32_t>(b));
+        const auto even = _mm256_mul_epu32(av, bv);
+        const auto odd = _mm256_mul_epu32(_mm256_srli_epi64(av, 32), bv);
+        out_hi = __builtin_bit_cast(U32V,
+            _mm256_blend_epi32(_mm256_srli_epi64(even, 32), odd, 0xaa));
+        out_lo = __builtin_bit_cast(U32V,
+            _mm256_blend_epi32(even, _mm256_slli_epi64(odd, 32), 0xaa));
+        return;
+    }
+#endif
     for (std::size_t i = 0; i < U32V::size(); ++i) {
         uint64_t product = uint64_t(uint32_t(a[i])) * b;
         out_hi[i] = uint32_t(product >> 32);
@@ -65,7 +80,7 @@ struct Philox {
     uint32_t seed_    = 42;
     uint64_t counter_ = 0;
 
-    V      cached_normal_;
+    V      cached_normal_{value_type(0)};
     bool   has_cached_ = false;
 
     explicit Philox(uint32_t seed = 42) : seed_(seed) {}
@@ -73,12 +88,11 @@ struct Philox {
     /// constructs W counters (base + lane offset), hashes all W in parallel via vectorised Philox, converts to float
     /// one scalar loop in u32> float conversion (stdx lacks unsigned > float cast; this is one concession we make)
     [[nodiscard]] V next_uniform() {
-        U32V lo, hi;
-        for (std::size_t i = 0; i < W; ++i) {
-            uint64_t c = counter_ + i;
-            lo[i] = uint32_t(c);
-            hi[i] = uint32_t(c >> 32);
-        }
+        U32V offsets([](auto i) { return uint32_t(i); });
+        U32V base{uint32_t(counter_)};
+        U32V lo = base + offsets;
+        U32V hi{uint32_t(counter_ >> 32)};
+        stdx::where(lo < base, hi) = hi + U32V(1u);
         counter_ += W;
 
         U32V hashed = detail::philox_hash_vec(lo, hi, U32V(seed_));

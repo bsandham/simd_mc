@@ -5,7 +5,10 @@
 #include "../core/lane_register.hpp"
 #include "../core/sim_config.hpp"
 #include "../concepts/all.hpp"
+#include "final_step_conditioning.hpp"
 #include <cmath>
+#include <cstdint>
+#include <algorithm>
 
 namespace simd_mc {
 
@@ -16,17 +19,21 @@ template <
     typename PayoffFn,
     typename Refill,
     typename Compaction,
-    typename RNG
+    typename RNG,
+    bool ConditionalFinalStep = false,
+    bool TrackMetadata = true,
+    bool TrackWeight = true
 >
     requires concepts::DiffusionModel<Model, V>
           && concepts::BarrierCondition<Barrier, V>
           && concepts::Payoff<PayoffFn, V>
-          && concepts::RefillPolicy<Refill, V>
-          && concepts::CompactionStrategy<Compaction, V>
+          && concepts::RefillPolicy<Refill, V, LaneRegister<V, TrackMetadata, TrackWeight>>
+          && concepts::CompactionStrategy<Compaction, V, LaneRegister<V, TrackMetadata, TrackWeight>>
           && concepts::RandomEngine<RNG, V>
 class MonteCarloEngine {
     using Mask   = typename V::mask_type;
     using Scalar = typename V::value_type;
+    using Lanes  = LaneRegister<V, TrackMetadata, TrackWeight>;
     static constexpr std::size_t W = V::size();
 
 public:
@@ -39,23 +46,50 @@ public:
     [[nodiscard]] SimulationResult run(
         int n_paths, int n_steps, float dt, float discount_factor
     ) {
-        LaneRegister<V> lanes{};
+        Lanes lanes{};
         lanes.clear();
-        Mask all_vacant(true);
-        refill_.fill(lanes, all_vacant);
-        lanes.alive = Mask(true);
-        lanes.needs_refill = Mask(false);
+        if (n_paths <= 0 || n_steps <= 0) return {};
+        Mask initial(false);
+        int paths_admitted = std::min(n_paths, static_cast<int>(W));
+        for (int i = 0; i < paths_admitted; ++i) initial[i] = true;
+        refill_.fill(lanes, initial);
+        lanes.alive = initial;
+        lanes.needs_refill = !initial;
         int    paths_done = 0;
+        int    completed_count = 0;
         double welford_mean = 0.0;
         double welford_m2   = 0.0;
-        long total_live_steps = 0;
-        long total_steps      = 0;
+        std::int64_t total_live_steps = 0;
+        std::int64_t total_steps      = 0;
         bool was_truncated    = false;
 
         while (paths_done < n_paths) {
 
+            if constexpr (ConditionalFinalStep) {
+                for (std::size_t i = 0; i < W; ++i) {
+                    if (lanes.alive[i] && lanes.steps_remaining[i] == 1) {
+                        const double payout = detail::conditional_final_payoff(
+                            static_cast<Scalar>(lanes.spot[i]), model_, barrier_, payoff_, dt);
+                        ++paths_done;
+                        add_completed(payout, completed_count, welford_mean, welford_m2);
+                        lanes.alive[i] = false;
+                        lanes.steps_remaining[i] = 0;
+                    }
+                }
+                lanes.needs_refill = !lanes.alive;
+                refill_available(lanes, paths_admitted, n_paths);
+                if (paths_done >= n_paths) break;
+                if (n_steps == 1) continue;
+                if (none_of(lanes.alive)) continue;
+            }
+
             V Z = rng_.next_normal();
-            V U = rng_.next_uniform();
+            V U(0.5f);
+            if constexpr (requires { Barrier::uses_uniforms; }) {
+                if constexpr (Barrier::uses_uniforms) U = rng_.next_uniform();
+            } else {
+                U = rng_.next_uniform();
+            }
 
             // negate Z for antithetic-tagged lanes
             Z = apply_antithetic(lanes, Z);
@@ -72,54 +106,47 @@ public:
 
             Mask completed = lanes.alive && steps_done;
             if (any_of(completed)) {
-                V payout = payoff_.evaluate(lanes.spot, lanes.survival_weight);
+                V payout;
+                if constexpr (TrackWeight)
+                    payout = payoff_.evaluate(lanes.spot, lanes.survival_weight);
+                else
+                    payout = payoff_.evaluate(lanes.spot, V(Scalar(1)));
 
                 for (std::size_t i = 0; i < W; ++i) {
                     if (completed[i]) {
                         double p = static_cast<double>(static_cast<Scalar>(payout[i]));
                         paths_done++;
-                        double delta = p - welford_mean;
-                        welford_mean += delta / paths_done;
-                        double delta2 = p - welford_mean;
-                        welford_m2 += delta * delta2;
+                        add_completed(p, completed_count, welford_mean, welford_m2);
                     }
                 }
 
                 lanes.alive = lanes.alive && (!completed);
             }
 
-            // newly_dead = was alive before this step, but not alive after
-            Mask newly_dead = was_alive && (!lanes.alive) && (!steps_done);
-            for (std::size_t i = 0; i < W; ++i) {
-                if (newly_dead[i]) {
-                    paths_done++;
-                    double delta = 0.0 - welford_mean;
-                    welford_mean += delta / paths_done;
-                    double delta2 = 0.0 - welford_mean;
-                    welford_m2 += delta * delta2;
-                }
-            }
+            // Include knock-outs on the final monitoring date. Their known-zero
+            // payoffs are combined with Welford statistics once at the end.
+            Mask newly_dead = was_alive && (!lanes.alive) && (!completed);
+            paths_done += popcount(newly_dead);
             stdx::where(float_mask_to_int(newly_dead), lanes.steps_remaining) = IntV(0);
             lanes.needs_refill = (!lanes.alive) || completed;
 
-            total_live_steps += static_cast<long>(W - popcount(lanes.needs_refill));
+            total_live_steps += popcount(was_alive);
             total_steps++;
 
-            if (compaction_.maybe_compact(lanes)) {
-                refill_.fill(lanes, lanes.needs_refill);
+            refill_available(lanes, paths_admitted, n_paths);
 
-                for (std::size_t i = 0; i < W; ++i) {
-                    if (lanes.needs_refill[i])
-                        lanes.alive[i] = true;
-                }
-                lanes.needs_refill = Mask(false);
-            }
-
-            if (total_steps > static_cast<long>(n_paths) * n_steps * 2L
-                              / static_cast<long>(W)) {
+            if (total_steps > static_cast<std::int64_t>(n_paths) * n_steps * 2) {
                 was_truncated = true;
                 break;
             }
+        }
+
+        if (completed_count > 0 && completed_count < paths_done) {
+            const double n = paths_done;
+            const double c = completed_count;
+            const double k = n - c;
+            welford_m2 += welford_mean * welford_mean * c * k / n;
+            welford_mean *= c / n;
         }
 
         double variance = (paths_done > 1)
@@ -129,7 +156,7 @@ public:
             ? std::sqrt(variance / paths_done)
             : 0.0;
         double utilisation = (total_steps > 0)
-            ? static_cast<double>(total_live_steps) / (total_steps * static_cast<long>(W))
+            ? static_cast<double>(total_live_steps) / (total_steps * static_cast<std::int64_t>(W))
             : 0.0;
 
         return SimulationResult{
@@ -139,7 +166,10 @@ public:
             .lane_utilisation = utilisation,
             .truncated        = was_truncated,
             .welford_mean     = welford_mean,
-            .welford_m2       = welford_m2
+            .welford_m2       = welford_m2,
+            .discount_factor  = discount_factor,
+            .live_lane_steps = total_live_steps,
+            .issued_lane_steps = total_steps * static_cast<std::int64_t>(W)
         };
     }
 
@@ -151,8 +181,43 @@ private:
     Compaction compaction_;
     RNG        rng_;
 
+    static void add_completed(double p, int& count, double& mean, double& m2) {
+        ++count;
+        const double delta = p - mean;
+        mean += delta / count;
+        m2 += delta * (p - mean);
+    }
+
+    void refill_available(Lanes& lanes, int& paths_admitted, int n_paths) {
+        if (paths_admitted >= n_paths) return;
+        bool compacted = false;
+        if constexpr (requires { compaction_.maybe_compact(lanes, false); })
+            compacted = compaction_.maybe_compact(lanes, false);
+        else
+            compacted = compaction_.maybe_compact(lanes);
+        if (!compacted) return;
+
+        Mask to_fill(false);
+        for (std::size_t i = 0; i < W && paths_admitted < n_paths; ++i) {
+            if (lanes.needs_refill[i]) {
+                to_fill[i] = true;
+                ++paths_admitted;
+            }
+        }
+        refill_.fill(lanes, to_fill);
+        lanes.alive = lanes.alive || to_fill;
+        lanes.needs_refill = !lanes.alive;
+        for (std::size_t i = 0; i < W; ++i) {
+            if (lanes.needs_refill[i]) {
+                lanes.spot[i] = Scalar(0);
+                if constexpr (TrackWeight) lanes.survival_weight[i] = Scalar(1);
+                lanes.steps_remaining[i] = 0;
+            }
+        }
+    }
+
     /// negate Z for antithetic lanes
-    static V apply_antithetic(const LaneRegister<V>& lanes, V Z) {
+    static V apply_antithetic(const Lanes& lanes, V Z) {
         Mask is_anti;
         for (std::size_t i = 0; i < W; ++i)
             is_anti[i] = (lanes.role[i] == LaneRole::Antithetic);
@@ -163,7 +228,7 @@ private:
     /// vpcmpd  (steps > 0 > k mask)
     /// vpsubd  (steps - 1, masked)
     /// vpcmpeqd (steps == 0 > done mask)
-    static Mask decrement_counters(LaneRegister<V>& lanes) {
+    static Mask decrement_counters(Lanes& lanes) {
         IntV zero(0);
         IntV one(1);
         auto positive = lanes.steps_remaining > zero;                   // vpcmpd

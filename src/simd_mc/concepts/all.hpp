@@ -26,13 +26,13 @@ concept Payoff = requires(P payoff, V terminal_spot, V survival_weight) {
     { payoff.evaluate(terminal_spot, survival_weight) } -> std::same_as<V>;
 };
 
-template <typename R, typename V>
-concept RefillPolicy = requires(R policy, LaneRegister<V>& lanes, typename V::mask_type vacated) {
+template <typename R, typename V, typename Lanes = LaneRegister<V>>
+concept RefillPolicy = requires(R policy, Lanes& lanes, typename V::mask_type vacated) {
     { policy.fill(lanes, vacated) } -> std::same_as<void>;
 };
 
-template <typename C, typename V>
-concept CompactionStrategy = requires(C strategy, LaneRegister<V>& lanes) {
+template <typename C, typename V, typename Lanes = LaneRegister<V>>
+concept CompactionStrategy = requires(C strategy, Lanes& lanes) {
     { strategy.maybe_compact(lanes) } -> std::same_as<bool>;
 };
 

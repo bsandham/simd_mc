@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <thread>
+#include <stdexcept>
+#include <cstdint>
 
 namespace simd_mc {
 
@@ -13,6 +15,7 @@ struct SimConfig {
     float T              = 1.0f;
     float risk_free_rate = 0.05f;
     int   n_threads      = 0;
+    int   compaction_threshold = 0;  // 0 selects the calibrated default
 
     [[nodiscard]] float dt()              const { return T / static_cast<float>(n_steps); }
     [[nodiscard]] float discount_factor() const { return std::exp(-risk_free_rate * T); }
@@ -32,12 +35,17 @@ struct SimulationResult {
 
     double welford_mean = 0.0;
     double welford_m2   = 0.0;
+    double discount_factor = 1.0;
+    std::int64_t live_lane_steps = 0;
+    std::int64_t issued_lane_steps = 0;
 };
 
 /// merge two Welford partial results (Chan's parallel algorithm) > numerically stable combination of two independent Welford accumulators
 inline SimulationResult welford_merge(const SimulationResult& a, const SimulationResult& b) {
     if (a.paths_simulated == 0) return b;
     if (b.paths_simulated == 0) return a;
+    if (a.discount_factor != b.discount_factor)
+        throw std::invalid_argument("cannot merge results with different discount factors");
 
     int    n_ab = a.paths_simulated + b.paths_simulated;
     double delta = b.welford_mean - a.welford_mean;
@@ -49,20 +57,22 @@ inline SimulationResult welford_merge(const SimulationResult& a, const Simulatio
     double variance = (n_ab > 1) ? m2_ab / (n_ab - 1) : 0.0;
     double std_err  = (n_ab > 1) ? std::sqrt(variance / n_ab) : 0.0;
 
-    double total_steps = a.lane_utilisation * a.paths_simulated
-                       + b.lane_utilisation * b.paths_simulated;
-    double util = (n_ab > 0) ? total_steps / n_ab : 0.0;
-
-    double discount = 1.0;  // already applied in each partial result, the partial results already have discount_factor applied, so mean_ab already reflects discounted prices
+    const std::int64_t live_steps = a.live_lane_steps + b.live_lane_steps;
+    const std::int64_t issued_steps = a.issued_lane_steps + b.issued_lane_steps;
+    double util = issued_steps > 0
+        ? static_cast<double>(live_steps) / issued_steps : 0.0;
 
     return SimulationResult{
-        .price            = mean_ab,
-        .std_error        = std_err * std::abs(a.price > 0 ? a.price / a.welford_mean : 1.0),
+        .price            = mean_ab * a.discount_factor,
+        .std_error        = std_err * a.discount_factor,
         .paths_simulated  = n_ab,
         .lane_utilisation = util,
         .truncated        = a.truncated || b.truncated,
         .welford_mean     = mean_ab,
-        .welford_m2       = m2_ab
+        .welford_m2       = m2_ab,
+        .discount_factor  = a.discount_factor,
+        .live_lane_steps = live_steps,
+        .issued_lane_steps = issued_steps
     };
 }
 

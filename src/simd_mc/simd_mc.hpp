@@ -33,3 +33,4 @@
 
 // convenience API
 #include "api/builder.hpp"
+#include "api/batch.hpp"
