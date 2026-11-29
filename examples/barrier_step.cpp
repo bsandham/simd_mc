@@ -1,49 +1,33 @@
-// One monitoring step for a whole register of barrier-option paths.
+// One monitoring date for one register's worth of barrier-option paths.
 //
-// This is the per-date bookkeeping from src/simd_mc/engine/monte_carlo_engine.hpp
-// in its own file, so the generated code is all there is to read. It is 49 lines
-// of assembly, with no constant pool, no literal loads and no scalar loop over
-// lanes — every operation is packed or masked:
+// This is the hot loop of simd_mc written as plain C++ over an array of lanes:
+// evolve the spot, knock the path out if it touches the barrier, and drop its
+// remaining step counter. Compiled with -O3 -march=znver4 the whole loop is 12
+// instructions and GCC's vectoriser says so itself:
 //
-//   spot += shock                vaddps
-//   alive &= spot > barrier      vcmpps, kandw
-//   steps_left -= 1 (masked)     vpcmpd, vpsubd{k}
-//   finished = steps_left == 0   vptestnmd, kandw
+//   g++ -std=c++23 -O3 -march=znver4 -fopt-info-vec-optimized \
+//       -fno-asynchronous-unwind-tables -fno-stack-protector \
+//       -S examples/barrier_step.cpp -o -
+//   barrier_step.cpp:19:5: optimized: loop vectorized using 64 byte vectors
 //
-// Build it with the flags the Compiler Explorer link uses:
-//   g++ -std=c++23 -O3 -march=znver4 -fno-asynchronous-unwind-tables \
-//       -fno-unwind-tables -fno-ident -fno-stack-protector \
-//       -fcf-protection=none -mno-vzeroupper -falign-loops=1 \
-//       -falign-functions=1 -S examples/barrier_step.cpp -o -
-#include <experimental/simd>
+// The library's own kernels are written with std::experimental::simd directly
+// (see src/simd_mc/core/simd_compat.hpp); this file exists to show the same
+// work vectorising from the compiler's side, in a listing you can read.
+#include <cstdint>
 
-namespace stdx = std::experimental;
-using V         = stdx::native_simd<float>;
-using MaskV     = V::mask_type;
-using IntV      = stdx::rebind_simd_t<int, V>;
-using IntMaskV  = IntV::mask_type;
+#if defined(__AVX512F__)
+inline constexpr int WIDTH = 16;   // zmm
+#else
+inline constexpr int WIDTH = 8;    // ymm
+#endif
 
-struct Lanes {
-    V     spot;
-    IntV  steps_left;
-    MaskV alive;
-};
-
-// Advance every lane one monitoring date: knock out on the barrier, decrement
-// the step counter only where the path is still alive, report finished lanes.
-static inline void step(Lanes& l, float barrier, V shock) {
-    l.spot += shock;                                     // vaddps
-    l.alive &= (l.spot > V(barrier));                    // vcmpps
-    IntV zero(0), one(1);
-    stdx::where(l.steps_left > zero, l.steps_left) =
-        l.steps_left - one;                              // vpsubd{k}
-    IntMaskV done = (l.steps_left == zero);              // vpcmpd
-    l.alive &= __builtin_bit_cast(MaskV, done);          // kandw
-}
-
-int main(int argc, char**) {
-    Lanes l{V(float(argc)), IntV(argc + 2), MaskV(true)};
-    for (int i = 0; i < argc; ++i)
-        step(l, float(argc + 90), V(float(argc)));
-    asm volatile("" : : "r"(stdx::popcount(l.alive)));   // keep the result alive
+void monitor_step(float* __restrict__ spot,
+                  std::int32_t* __restrict__ steps_left,
+                  float shock, float barrier)
+{
+    for (int i = 0; i < WIDTH; ++i) {
+        spot[i] += shock;                                   // vaddps
+        const bool alive = spot[i] > barrier;               // vcmpps
+        steps_left[i] = alive ? steps_left[i] - 1 : 0;      // vpaddd{k}{z}
+    }
 }

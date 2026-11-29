@@ -29,8 +29,12 @@ jobs:
           g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY \
             examples/simd_exp.cpp -o /tmp/simd_exp_example
           /tmp/simd_exp_example
-          g++ -std=c++23 -O3 -march=native examples/barrier_step.cpp -o /tmp/barrier_step_example
-          /tmp/barrier_step_example
+          # The linked example must still vectorise, and say so.
+          g++ -std=c++23 -O3 -march=znver4 -fopt-info-vec-optimized \
+            -fno-asynchronous-unwind-tables -fno-stack-protector \
+            -c examples/barrier_step.cpp -o /tmp/barrier_step.o 2> /tmp/vec.rpt
+          cat /tmp/vec.rpt
+          grep -q "loop vectorized" /tmp/vec.rpt
 
   bazel:
     name: Bazel

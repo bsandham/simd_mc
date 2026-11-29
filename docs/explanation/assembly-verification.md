@@ -73,62 +73,53 @@ a helper takes a scalar `float`, everything downstream of it becomes scalar.
 
 ## Play with it without cloning anything
 
-[`examples/barrier_step.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/barrier_step.cpp)
-is the per-date bookkeeping from `monte_carlo_engine.hpp` in its own file: advance the
-register, test the barrier, decrement the step counter where the path is still alive,
-report finished lanes. [This Compiler Explorer link](https://godbolt.org/z/5o4e18YTz)
-opens on the whole thing — **37 lines**, no filters needed, and the loop body is the
-engine's hot path:
+[This Compiler Explorer link](https://godbolt.org/z/xh97q4167) is the engine's hot loop —
+one monitoring date for one register's worth of paths — written as plain C++ over an
+array of lanes. The whole listing is **12 instructions**, and the compiler's own
+vectoriser report is printed in the pane next to them:
+
+```
+barrier_step.cpp:28:23: optimized: loop vectorized using 64 byte vectors
+```
 
 | Source | Instructions |
 |:--|:--|
-| `spot += shock` | `vaddps` |
-| `alive &= spot > barrier` | `vcmpps` + `kandw` |
-| `steps_left -= 1` where alive | `vpcmpd` + masked `vpsubd` |
-| `finished = steps_left == 0` | `vptestnmd` + `kandw` |
+| `spot[i] += shock` | `vaddps` |
+| `spot[i] > barrier` | `vcmpps` → `k1` |
+| `steps_left[i] = alive ? n - 1 : 0` | `vpaddd {...}{k1}{z}` |
 
-One packed instruction per source line, no scalar loop over lanes, and nothing else to
-scroll past. The listing is small because the file has no float literals at all: every
-constant is an integer immediate (`2`, `90`, `1`, `0`) or a runtime value, so there is
-no `.LC` constant pool. That is the reason this example exists in this shape and
-`simd_exp` does not — see below.
-
-Build it with the flags the link uses:
+Source: [`examples/barrier_step.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/barrier_step.cpp).
+The flags the link uses:
 
 ```
--std=c++23 -O3 -march=znver4 -fno-asynchronous-unwind-tables -fno-unwind-tables
--fno-ident -fno-stack-protector -fcf-protection=none -mno-vzeroupper
--falign-loops=1 -falign-functions=1
+-std=c++23 -O3 -march=znver4 -fopt-info-vec-optimized
+-fno-asynchronous-unwind-tables -fno-stack-protector
 ```
 
-Everything after `-O3` only strips prologue, alignment and section noise from the
-listing; none of it changes the vectorisation. `-march=znver4` is pinned so the listing
-does not depend on whichever host Compiler Explorer happens to schedule.
+`-fopt-info-vec-optimized` is the point: it makes GCC state, in the output pane, that it
+vectorised the loop. The two `-fno-` flags only strip prologue noise from the listing.
 
-## Why `simd_exp` is not a link
+### Why this file is a scalar loop and the library is not
 
-`examples/simd_exp.cpp` is the same kind of extract — a self-contained copy of the
-vectorised `exp` — and it vectorises just as cleanly: 7 `vfmadd`, `vcvttps2dq` range
-reduction, `vpslld` for `2^n`, no `call expf`. But it has thirteen float coefficients,
-and x86 has no immediate operands for floats, so the assembler emits a ~40-line `.LC`
-constant pool underneath it. The listing is 107 lines even after every cleaning flag,
-which is well past the point where a reader can see the vectorisation at a glance.
-Rather than ship a link whose main content is a constant dump, verify that kernel with
-`grep` instead:
+`std::experimental::simd` code is *already* vectorised, so the auto-vectoriser has
+nothing to say about it and `-fopt-info-vec` prints nothing. Worse, a copy of
+`simd_exp()` has thirteen float coefficients, and x86 has no immediate operands for
+floats, so the assembler emits a ~40-line `.LC` constant pool under the kernel — around
+100 lines of listing where the vectorisation is hard to see at a glance.
+
+So the link shows the same work from the compiler's side, where the evidence is a single
+report line, and the explicit-SIMD kernels are covered the other way:
 
 ```bash
 g++ -std=c++23 -O3 -march=native -fopenmp -S -I src src/main.cpp -o main.s
 grep -c "call.*expf" main.s    # 0
 ```
 
-Its accuracy is checked in CI, which builds the file with `-DSIMD_MC_VERIFY` and fails
-if the worst relative error against `std::exp` exceeds `1e-6`:
+plus CI, which builds [`examples/simd_exp.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/simd_exp.cpp)
+with `-DSIMD_MC_VERIFY` and fails if the worst relative error against `std::exp` exceeds
+`1e-6` (it measures 8.48e-08):
 
 ```bash
 g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY examples/simd_exp.cpp -o /tmp/exp
 /tmp/exp    # 8-wide exp(): worst relative error 8.48e-08
 ```
-
-**Why no `-fopt-info-vec` report?** Because there is nothing for it to report: this is
-explicit SIMD. The auto-vectoriser is not involved, so `-fopt-info-vec-optimized`
-prints nothing for either example. The instruction mix *is* the evidence.

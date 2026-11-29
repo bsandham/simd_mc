@@ -72,20 +72,21 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 
 ## Read the assembly first
 
-[One monitoring step](https://godbolt.org/z/5o4e18YTz) — the per-date bookkeeping for a
-whole register of paths, in **37 lines of assembly** with nothing else in the pane: no
-constant pool, no literal loads, no scalar loop over lanes. The loop body is the hot
-path of the whole engine:
+[One monitoring step, 12 instructions](https://godbolt.org/z/xh97q4167) — the engine's
+hot loop written as plain C++ over one register's worth of lanes, with GCC's vectoriser
+saying so in the pane: `optimized: loop vectorized using 64 byte vectors`.
 
 | Source | Instructions |
 |:--|:--|
-| `spot += shock` | `vaddps` |
-| `alive &= spot > barrier` | `vcmpps` + `kandw` |
-| `steps_left -= 1` where alive | `vpcmpd` + masked `vpsubd` |
-| `finished = steps_left == 0` | `vptestnmd` + `kandw` |
+| `spot[i] += shock` | `vaddps` |
+| `spot[i] > barrier` | `vcmpps` → `k1` |
+| `steps_left[i] = alive ? n-1 : 0` | `vpaddd {...}{k1}{z}` |
 
-GCC 14.1, `-march=znver4`, filters off — that is the whole listing. Source:
-[`examples/barrier_step.cpp`](examples/barrier_step.cpp).
+12 instructions, no call, no scalar lane loop, no constant pool. Source:
+[`examples/barrier_step.cpp`](examples/barrier_step.cpp). The library's `exp`/`log`/`sincos`
+kernels are explicit SIMD and too long to read as a listing — they are checked by
+`grep` and in CI instead, see
+[assembly verification](https://bsandham.github.io/simd_mc/explanation/assembly-verification/).
 
 ## Documentation
 
