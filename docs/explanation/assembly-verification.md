@@ -73,12 +73,25 @@ a helper takes a scalar `float`, everything downstream of it becomes scalar.
 
 ## Play with it without cloning anything
 
-[`examples/lane_utilisation.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/lane_utilisation.cpp)
-is a self-contained extract of the lane accounting — no RNG, no bridge — that prints
-utilisation with and without compaction. It is the same source as
-[this Compiler Explorer link](https://godbolt.org/z/djEbKzKr4), so you can read the
-assembly next to the numbers. Look for the barrier compare (`vcmpps`), the mask
-update (`kandw` on AVX-512) and the popcount that feeds `lane_utilisation`; if the
-compaction loop shows up as scalar `vmovss` traffic instead of `vcompressps`, that
-is the scalar stand-in in the example, not the library (see `compaction/strategies.hpp`
-for the intrinsic path).
+[`examples/simd_exp.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/simd_exp.cpp)
+is a self-contained copy of `simd_mc::simd_exp` — the kernel that runs once per Monte
+Carlo step, per register of paths — with no library headers to include. It is the same
+source as [this Compiler Explorer link](https://godbolt.org/z/74joe4Yj5), so you can
+read the assembly next to the code it came from:
+
+| In the assembly | Count |
+|:--|:--|
+| `vfmadd` Horner chain | 7 |
+| `vcvttps2dq` + `vcvtdq2ps` range reduction | 2 + 2 |
+| `vpslld` exponent construction | 1 |
+| `call expf` | 0 |
+
+The program prints its own worst relative error against `std::exp` (about `9e-08`
+in `float`), which is the shortest demonstration that a hand-written polynomial is
+both vectorised and accurate. Note the inputs are loaded from a `volatile` array:
+without that the compiler folds the whole kernel into constants and you would be
+looking at an empty assembly pane.
+
+The two `exp` calls still visible in that listing belong to `main` — the `std::exp`
+reference values it prints. The kernel itself makes none; that is the whole point of
+the polynomial.

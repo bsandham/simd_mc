@@ -38,7 +38,7 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Build docs
-        run: scripts/build-docs.sh
+        run: bash scripts/build-docs.sh
 
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'

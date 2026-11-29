@@ -70,11 +70,21 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 | Welford variance + Chan's parallel merge | yes |
 | OpenMP scaling, 1 → 4 fixed cores | 3.97x |
 
-## Try it in the browser
+## Read the assembly first
 
-[Watch a register fill with corpses and then compact](https://godbolt.org/z/djEbKzKr4) —
-a 60-line, dependency-free extract of the lane accounting, runnable on Compiler Explorer.
-Source kept at [`examples/lane_utilisation.cpp`](examples/lane_utilisation.cpp).
+[`simd_exp()` on Compiler Explorer](https://godbolt.org/z/74joe4Yj5) — the kernel that runs
+once per Monte Carlo step, per register of paths, with `-std=c++23 -O3 -march=native`:
+
+| In the assembly | Count |
+|:--|:--|
+| `vfmadd` (Horner polynomial) | 7 |
+| `vcvttps2dq` (range reduction) | 2 |
+| `vpslld` (build the `2^n` exponent) | 1 |
+| `call expf` | 0 |
+
+The program also prints its own worst relative error against `std::exp`, so the
+vectorised kernel is visibly correct as well as visibly vectorised. Source:
+[`examples/simd_exp.cpp`](examples/simd_exp.cpp).
 
 ## Documentation
 
