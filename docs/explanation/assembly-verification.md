@@ -76,22 +76,35 @@ a helper takes a scalar `float`, everything downstream of it becomes scalar.
 [`examples/simd_exp.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/simd_exp.cpp)
 is a self-contained copy of `simd_mc::simd_exp` — the kernel that runs once per Monte
 Carlo step, per register of paths — with no library headers to include. It is the same
-source as [this Compiler Explorer link](https://godbolt.org/z/74joe4Yj5), so you can
-read the assembly next to the code it came from:
+source as these two Compiler Explorer links, where the listing's directives and labels
+are filtered out so that what remains is the instruction stream:
 
-| In the assembly | Count |
-|:--|:--|
-| `vfmadd` Horner chain | 7 |
-| `vcvttps2dq` + `vcvtdq2ps` range reduction | 2 + 2 |
-| `vpslld` exponent construction | 1 |
-| `call expf` | 0 |
+| Target | Listing | What changes |
+|:--|:--|:--|
+| [AVX-512, `-march=znver4`](https://godbolt.org/z/5b33r6nrK) | 37 instructions | 7 `vfmadd`; float constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
+| [AVX2, `-mavx2 -mfma`](https://godbolt.org/z/6s43a7bnb) | 44 instructions | the same 7 `vfmadd`; every float constant is a separate `vbroadcastss` (AVX2 has no embedded broadcast); the masked subtract becomes `vcmpps` + `vblendvps` |
 
-The program prints its own worst relative error against `std::exp` (about `9e-08`
-in `float`), which is the shortest demonstration that a hand-written polynomial is
-both vectorised and accurate. Note the inputs are loaded from a `volatile` array:
-without that the compiler folds the whole kernel into constants and you would be
-looking at an empty assembly pane.
+Both are compiled from the same source with:
 
-The two `exp` calls still visible in that listing belong to `main` — the `std::exp`
-reference values it prints. The kernel itself makes none; that is the whole point of
-the polynomial.
+```
+-std=c++23 -O3 -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident
+-fno-stack-protector -fcf-protection=none -mno-vzeroupper
+```
+
+The last five flags only strip prologue and section noise from the listing; none of
+them change the maths or the vectorisation. `-march=znver4` is pinned so the AVX-512
+listing does not vary with whatever host Compiler Explorer happens to schedule.
+
+**Why no `-fopt-info-vec` report?** Because there is nothing for it to report: this is
+explicit SIMD. The auto-vectoriser is not involved, so `-fopt-info-vec-optimized`
+prints nothing for this file. The instruction mix *is* the evidence; a vectoriser
+report would only tell you about the scalar loop that builds the input.
+
+**Why no printf in the listing?** Printing the error against `std::exp` pulls the
+whole formatting machinery into the assembly pane, which is exactly the noise these
+links exist to avoid. The check is still there, behind a macro:
+
+```bash
+g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY examples/simd_exp.cpp -o /tmp/exp
+/tmp/exp    # 8-wide exp(): worst relative error 8.48e-08
+```

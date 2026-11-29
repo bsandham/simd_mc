@@ -72,19 +72,16 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 
 ## Read the assembly first
 
-[`simd_exp()` on Compiler Explorer](https://godbolt.org/z/74joe4Yj5) — the kernel that runs
-once per Monte Carlo step, per register of paths, with `-std=c++23 -O3 -march=native`:
+[`simd_exp()`](https://godbolt.org/z/5b33r6nrK) is the kernel that runs once per
+Monte Carlo step, per register of paths — 37 instructions with the listing's
+directives hidden, no call to `expf` anywhere. The same source, on two targets:
 
-| In the assembly | Count |
-|:--|:--|
-| `vfmadd` (Horner polynomial) | 7 |
-| `vcvttps2dq` (range reduction) | 2 |
-| `vpslld` (build the `2^n` exponent) | 1 |
-| `call expf` | 0 |
+| Target | Listing | What changes |
+|:--|:--|:--|
+| [AVX-512 `-march=znver4`](https://godbolt.org/z/5b33r6nrK) | 37 instructions | 7 `vfmadd`; constants fold into the operands as `{1to16}`; mask logic lives in `k1` |
+| [AVX2 `-mavx2 -mfma`](https://godbolt.org/z/6s43a7bnb) | 44 instructions | same 7 `vfmadd`; every float constant is its own `vbroadcastss`; mask logic via `vblendvps` |
 
-The program also prints its own worst relative error against `std::exp`, so the
-vectorised kernel is visibly correct as well as visibly vectorised. Source:
-[`examples/simd_exp.cpp`](examples/simd_exp.cpp).
+Both compile clean. Source: [`examples/simd_exp.cpp`](examples/simd_exp.cpp).
 
 ## Documentation
 

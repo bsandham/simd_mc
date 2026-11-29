@@ -1,29 +1,31 @@
-// Vectorised exp() for std::experimental::simd<float>.
+// simd_exp(): one register of Monte Carlo paths exponentiated in place.
 //
-// This is the kernel simd_mc runs once per Monte Carlo step, per register of
-// paths. Look at the assembly pane: 8 fused multiply-adds, one vcvttps2dq for
-// the range reduction, one vpslld for the 2^n reconstruction, and no call to
-// expf anywhere. Same code, same flags, as src/simd_mc/core/simd_compat.hpp.
+// This is the kernel from src/simd_mc/core/simd_compat.hpp with the library
+// stripped away, so the generated code is all there is to read.
 //
-//   n = floor(x/ln2 + 0.5)          vmaxps, vminps, vcvttps2dq, vcvtdq2ps
-//   r = x - n*ln2 (hi/lo split)     2x vfmsub
-//   exp(r) = Horner, degree 6       6x vfmadd
-//   2^n by bit-building the float   vpaddd, vpslld, ret (zero-cost bit_cast)
+//   n = floor(x/ln2 + 0.5)        vmaxps, vminps, vfmadd, vcvttps2dq, vcvtdq2ps
+//   r = x - n*ln2 (hi/lo split)   vfmsub chain
+//   exp(r) = Horner, degree 6     6x vfmadd
+//   2^n built from the exponent   vpaddd, vpslld, free bit_cast
+//
+// Two Compiler Explorer links, same source:
+//   AVX2      -mavx2 -mfma
+//   AVX-512   -march=znver4          (constants fold into the operands, {1to16})
+//
+// Add -DSIMD_MC_VERIFY to check the answer against std::exp:
+//   g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY examples/simd_exp.cpp
 #include <experimental/simd>
-#include <cmath>
-#include <cstdio>
 
 namespace stdx = std::experimental;
 using V  = stdx::native_simd<float>;
 using IV = stdx::rebind_simd_t<int, V>;
 
-// vcvttps2dq for the truncation, vcvtdq2ps to compare, masked vsubps for the
-// negatives that truncation rounds the wrong way.
+// truncate toward zero, then fix up negatives: no libm floor call
 static inline V floor_fast(V x) {
-    IV   xi        = stdx::static_simd_cast<IV>(x);
-    V    truncated = stdx::static_simd_cast<V>(xi);
-    stdx::where(x < truncated, truncated) = truncated - V(1.0f);
-    return truncated;
+    IV xi = stdx::static_simd_cast<IV>(x);
+    V  t  = stdx::static_simd_cast<V>(xi);
+    stdx::where(x < t, t) = t - V(1.0f);
+    return t;
 }
 
 static inline V simd_exp(V x) {
@@ -31,48 +33,39 @@ static inline V simd_exp(V x) {
     constexpr float ln2_hi = 0.693145751953125f;      // hi/lo split keeps r exact
     constexpr float ln2_lo = 1.42860682030941723e-6f;
 
-    x = stdx::max(x, V(-87.3f));                     // vmaxps: 2^n stays finite
-    x = stdx::min(x, V(88.7f));                      // vminps
+    x = stdx::max(x, V(-87.3f));                      // 2^n stays finite
+    x = stdx::min(x, V(88.7f));
 
     V n = floor_fast(x * V(log2e) + V(0.5f));
-    V r = x - n * V(ln2_hi) - n * V(ln2_lo);         // vfmsub chain
+    V r = x - n * V(ln2_hi) - n * V(ln2_lo);
 
-    V poly = V(0.0013842773f);                       // exp(r) on |r| <= ln2/2
-    poly = poly * r + V(0.0083312546f);
-    poly = poly * r + V(0.0416664853f);
-    poly = poly * r + V(0.1666666716f);
-    poly = poly * r + V(0.5f);
-    poly = poly * r + V(1.0f);
-    poly = poly * r + V(1.0f);                       // 6x vfmadd
+    V p = V(0.0013842773f);                           // exp(r), |r| <= ln2/2
+    p = p * r + V(0.0083312546f);
+    p = p * r + V(0.0416664853f);
+    p = p * r + V(0.1666666716f);
+    p = p * r + V(0.5f);
+    p = p * r + V(1.0f);
+    p = p * r + V(1.0f);
 
-    // 2^n: build the IEEE exponent directly instead of calling pow/ldexp
-    IV   bits  = (stdx::static_simd_cast<IV>(n) + IV(127)) << 23;
-    V    scale = __builtin_bit_cast(V, bits);        // compiles to nothing
-
-    return poly * scale;
+    IV exp_bits = (stdx::static_simd_cast<IV>(n) + IV(127)) << 23;
+    return p * __builtin_bit_cast(V, exp_bits);
 }
 
-int main() {
-    // volatile keeps the compiler from constant-folding the whole kernel away:
-    // the point of this example is the assembly, not the answer.
-    volatile float in[V::size()];
-    for (int lane = 0; lane < int(V::size()); ++lane)
-        in[lane] = -2.0f + 0.6f * lane;
+volatile float sink = 0.0f;   // where the result goes; never read
 
-    V xs;
-    for (int lane = 0; lane < int(V::size()); ++lane)
-        xs[lane] = in[lane];
-    V ys = simd_exp(xs);
+int main(int argc, char**) {
+    // argc rather than a literal: keeps the compiler from folding the kernel
+    V y = simd_exp(V(float(argc)) + V([](int lane) { return 0.5f * float(lane); }));
 
+#ifdef SIMD_MC_VERIFY
     float worst = 0.0f;
     for (int lane = 0; lane < int(V::size()); ++lane) {
-        const float want = std::exp(in[lane]);
-        worst = std::fmax(worst, std::fabs(ys[lane] - want) / want);
+        const float want = std::exp(1.0f + 0.5f * float(lane));
+        worst = std::fmax(worst, std::fabs(y[lane] - want) / want);
     }
-
-    std::printf("%d-wide exp(): worst relative error %.2e over %d samples\n",
-                int(V::size()), double(worst), int(V::size()));
-    for (int lane = 0; lane < 4; ++lane)
-        std::printf("  exp(%5.1f) = %.6f   std::exp = %.6f\n",
-                    double(in[lane]), double(ys[lane]), double(std::exp(in[lane])));
+    std::printf("%d-wide exp(): worst relative error %.2e\n",
+                int(V::size()), double(worst));
+#else
+    sink = y[0];              // keep the result alive without printing anything
+#endif
 }
