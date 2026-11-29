@@ -1,3 +1,12 @@
 ﻿################################################################################
 # This .gitignore file was automatically created by Microsoft(R) Visual Studio.
 ################################################################################
+# Bazel
+bazel-*
+
+# docs build output
+site/
+docs/api/
+
+# build trees
+build/

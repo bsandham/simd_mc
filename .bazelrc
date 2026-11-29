@@ -1,0 +1,11 @@
+# Mirrors the flags in CMakeLists.txt. Kept here rather than in copts because
+# copts do not propagate to dependents, and every dependent needs -std=c++23.
+build --cxxopt=-std=c++23
+build --copt=-O3
+build --copt=-march=native
+build --copt=-ffast-math
+build --copt=-fopenmp
+build --copt=-Wall
+build --copt=-Wextra
+build --copt=-Wpedantic
+build --linkopt=-fopenmp

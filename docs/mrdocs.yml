@@ -1,0 +1,9 @@
+source-root: ..
+input:
+  - ../src
+file-patterns:
+  - '*.hpp'
+compilation-database: ../build/compile_commands.json
+output: api
+generator: html
+multipage: true

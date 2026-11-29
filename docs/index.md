@@ -1,0 +1,53 @@
+# simd_mc
+
+**Stream-compacting barrier-option Monte Carlo in C++23 `std::experimental::simd`.**
+
+A knock-out barrier option dies the moment its path touches the barrier. In a
+SIMD Monte Carlo that path keeps occupying its lane while doing no work — the
+*dead lane* problem. `simd_mc` compacts the survivors to the left of the
+register each step and refills the vacated lanes with fresh paths, so lane
+utilisation stays above 90% instead of decaying to 25–45%.
+
+Header-only, no dependencies beyond a C++23 standard library and (optionally)
+OpenMP.
+
+```cpp
+#include <simd_mc/simd_mc.hpp>
+
+auto result = simd_mc::price(
+    simd_mc::models::GBM{.risk_free_rate = 0.05f, .volatility = 0.20f},
+    simd_mc::barriers::DownAndOutBridge{.level = 80.0f, .vol = 0.20f},
+    simd_mc::payoffs::Call{.strike = 100.0f},
+    simd_mc::SimConfig{.initial_spot = 100.0f, .n_paths = 1'000'000, .n_steps = 252,
+                       .T = 1.0f, .risk_free_rate = 0.05f});
+
+// result.price, result.std_error, result.paths_simulated, result.lane_utilisation
+```
+
+## Where to go next
+
+| If you want to… | Read |
+|:--|:--|
+| build it and price something today | [Getting started](tutorials/getting-started.md) |
+| understand why compaction is worth it | [The dead lane problem](explanation/dead-lanes.md) |
+| reproduce the numbers in this repo | [Run the benchmarks](how-to/run-the-benchmarks.md) |
+| add Heston, a new payoff, a new refill rule | [Add a model, barrier or payoff](how-to/add-a-model-or-payoff.md) |
+| look up a type or function | [API overview](reference/api.md) |
+| check the SIMD claims yourself | [Assembly verification](explanation/assembly-verification.md) |
+| skip CMake entirely | [Build without CMake](how-to/build-with-bazel.md) |
+
+## The short version of the evidence
+
+Everything here is reproducible from this repository; nothing is a vendor claim.
+
+- **Assembly-verified kernels.** Vectorised `exp`, `log`, `sincos`, Philox, the
+  step counter and the compaction path are checked against generated assembly,
+  with the `grep` commands in the docs. No `call expf` survives.
+- **Numerics validated against closed form.** Vanilla prices against
+  Black-Scholes, barrier prices against the continuous-monitoring analytical
+  formula, knock-in via put-call parity, and Brownian-bridge correction cutting
+  the discrete-monitoring error by 9.1x.
+- **Shared-path batching.** Eight compatible quotes priced in one SIMD batch
+  take 76.4 ms instead of 694.5 ms as eight separate prices (9.1x).
+- **Tests in CI.** Six CTest targets on GCC 14, including a compile-only check
+  of the AVX-512 path.

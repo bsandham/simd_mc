@@ -1,0 +1,59 @@
+site_name: simd_mc
+site_description: Stream-compacting barrier-option Monte Carlo with std::experimental::simd
+site_url: https://bsandham.github.io/simd_mc/
+repo_url: https://github.com/bsandham/simd_mc
+repo_name: bsandham/simd_mc
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: false
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+
+markdown_extensions:
+  - admonition
+  - tables
+  - attr_list
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - Home: index.md
+  - Tutorials:
+      - Getting started: tutorials/getting-started.md
+  - How-to:
+      - Run the benchmarks: how-to/run-the-benchmarks.md
+      - Add a model, barrier or payoff: how-to/add-a-model-or-payoff.md
+      - Build without CMake: how-to/build-with-bazel.md
+  - Reference:
+      - API overview: reference/api.md
+      - Generated C++ reference: api/index.html
+  - Explanation:
+      - The dead lane problem: explanation/dead-lanes.md
+      - Architecture: explanation/architecture.md
+      - Assembly verification: explanation/assembly-verification.md
+      - Benchmark results: explanation/benchmarks.md
+      - Literature: explanation/literature.md

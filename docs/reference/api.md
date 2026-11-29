@@ -1,0 +1,144 @@
+# API overview
+
+One header, `#include <simd_mc/simd_mc.hpp>`, pulls in everything below. The
+full generated reference — every concept, policy and member with its clang-derived
+signature — is at [Generated C++ reference](../api/index.html) (built with
+[MrDocs](https://github.com/cppalliance/mrdocs) from these headers on every docs
+build).
+
+## Entry points
+
+### `price`
+
+```cpp
+template <typename Model, typename Barrier, typename PayoffFn>
+SimulationResult price(Model model, Barrier barrier, PayoffFn payoff, SimConfig config);
+```
+
+The general path. Split the path count across threads, SIMD lanes inside each
+thread, merge the per-chunk statistics with Chan's parallel Welford algorithm.
+Works for any combination of models, barriers and payoffs that satisfy the
+concepts.
+
+### `price_batch`
+
+```cpp
+inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> quotes,
+                               SimConfig config, std::span<const double> weights = {});
+```
+
+Prices several discrete barrier quotes that share one simulated path. Each quote
+is evaluated against the same path, so the marginal cost of a quote is a barrier
+compare plus a payoff compare. Quotes must share GBM parameters, initial spot,
+maturity and monitoring grid; bridge-monitored contracts are not eligible. Pass
+`weights` to also get a pathwise portfolio estimate — its standard error includes
+the covariance between quotes, which is only visible because they share draws.
+
+```cpp
+std::array quotes{
+    simd_mc::BatchQuote{.barrier = 80.0f, .strike = 90.0f},
+    simd_mc::BatchQuote{.barrier = 85.0f, .strike = 100.0f}
+};
+auto batch = simd_mc::price_batch(
+    simd_mc::models::GBM{.volatility = 0.20f}, quotes,
+    simd_mc::SimConfig{.n_paths = 100'000, .n_steps = 252});
+// batch.quotes[i] -> price, std_error, paths_simulated, lane_utilisation
+```
+
+### `price_conditional_last_step`
+
+Opt-in conditional estimator for built-in GBM, discrete single barriers and
+European calls/puts. It simulates every monitoring date but the last through the
+SIMD engine, then integrates the final GBM transition in double precision. On the
+workloads measured in this repository the CDF cost outweighed the variance
+reduction, so `price()` stays the default; the function exists because the
+crossover flips for very short-dated contracts, and it is a worked example of
+trading vector throughput for estimator precision.
+
+## Configuration
+
+```cpp
+struct SimConfig {
+    float initial_spot        = 100.0f;
+    int   n_paths             = 100'000;
+    int   n_steps             = 252;
+    float T                   = 1.0f;
+    float risk_free_rate      = 0.05f;
+    int   n_threads           = 0;     // 0 = hardware concurrency
+    int   compaction_threshold = 0;    // 0 = calibrated default
+};
+```
+
+| Field | Notes |
+|:--|:--|
+| `n_paths` | exact path count, not a multiple of the SIMD width; lanes are refilled until it is met |
+| `n_steps` | monitoring dates per path; 252 is daily for one year |
+| `n_threads` | `0` auto-detects, `1` forces serial — use it when comparing numbers |
+| `compaction_threshold` | live-lane count below which compaction runs; `0` uses the calibrated sweep value |
+
+## Result
+
+```cpp
+struct SimulationResult {
+    double price = 0.0;
+    double std_error = 0.0;
+    int    paths_simulated = 0;
+    double lane_utilisation = 0.0;
+    bool   truncated = false;
+    // Welford accumulators, kept public for merging:
+    double welford_mean, welford_m2, discount_factor;
+    std::int64_t live_lane_steps, issued_lane_steps;
+};
+```
+
+`truncated` is the one field to check before trusting a number: it is set when
+the requested path count could not be reached exactly (a refill ran out of
+budget). `lane_utilisation` is `live_lane_steps / issued_lane_steps` and is the
+honest measure of how much of each register did work.
+
+`welford_merge(a, b)` combines two results — it throws if their discount factors
+disagree, because averaging across maturities is meaningless.
+
+## Policies
+
+```cpp
+namespace simd_mc::models     { struct GBM; }
+namespace simd_mc::barriers    { enum class Direction; struct SingleBarrier; struct None; }
+namespace simd_mc::payoffs     { enum class OptionType; struct European; }
+namespace simd_mc::refill      { struct Independent; struct AntitheticPreferred; }
+namespace simd_mc::compaction  { struct EveryStep; struct Adaptive; }
+namespace simd_mc::rng         { struct Philox; }
+```
+
+| Alias | Equivalent |
+|:--|:--|
+| `barriers::DownAndOut` | `SingleBarrier<Direction::Down, false>` |
+| `barriers::UpAndOut` | `SingleBarrier<Direction::Up, false>` |
+| `barriers::DownAndOutBridge` | `SingleBarrier<Direction::Down, true>` |
+| `barriers::UpAndOutBridge` | `SingleBarrier<Direction::Up, true>` |
+| `payoffs::Call` / `payoffs::Put` | `European<OptionType::Call/Put>` |
+
+`SingleBarrier` carries `level` and (for bridge variants) `vol`; `GBM` carries
+`risk_free_rate`, `dividend_yield` and `volatility`. Knock-in barriers are not a
+policy — price them by parity, `V_knock-in = V_vanilla^BS - V_knock-out^MC`.
+
+## SIMD types
+
+| Name | Type | Register |
+|:--|:--|:--|
+| `FloatV` | `stdx::native_simd<float>` | ZMM/YMM |
+| `IntV` | `stdx::rebind_simd_t<int32_t, FloatV>` | ZMM/YMM |
+| `MaskV` | `stdx::native_simd_mask<float>` | k-register on AVX-512 |
+
+`simd_mc::simd_width` is `FloatV::size()` — 8 on AVX2, 16 on AVX-512. Report it
+when you report a timing; it is the single biggest confounder.
+
+## Constraints worth knowing
+
+- GCC only. `std::experimental::simd` is not implemented in libc++ or MSVC's STL.
+- `-march=native` is in the CMake interface flags. For portable binaries set your
+  own flags; the portable compaction fallback is selected automatically when
+  `VCOMPRESSPS` is unavailable.
+- The batch API supports discrete monitoring only.
+- `price` with `n_paths <= 0` or `n_steps <= 0` returns a zeroed result rather
+  than throwing.
