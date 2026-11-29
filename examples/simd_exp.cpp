@@ -65,6 +65,7 @@ int main(int argc, char**) {
     }
     std::printf("%d-wide exp(): worst relative error %.2e\n",
                 int(V::size()), double(worst));
+    return worst < 1e-6f ? 0 : 1;   // CI runs this: the kernel must stay accurate
 #else
     sink = y[0];              // keep the result alive without printing anything
 #endif
