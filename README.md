@@ -72,16 +72,19 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 
 ## Read the assembly first
 
-[`simd_exp()`](https://godbolt.org/z/5b33r6nrK) is the kernel that runs once per
-Monte Carlo step, per register of paths — 37 instructions with the listing's
-directives hidden, no call to `expf` anywhere. The same source, on two targets:
+[`simd_exp()`](https://godbolt.org/z/djxbcG8Yb) is the kernel that runs once per
+Monte Carlo step, per register of paths. Both links open with the listing's
+directives, labels and library code filtered out, so the pane is ~35 lines of
+instructions and nothing else — no `.LC` constant dumps, no framing. The filters
+are part of the link; switch them off and you get the 107-line listing instead.
 
 | Target | Listing | What changes |
 |:--|:--|:--|
-| [AVX-512 `-march=znver4`](https://godbolt.org/z/5b33r6nrK) | 37 instructions | 7 `vfmadd`; constants fold into the operands as `{1to16}`; mask logic lives in `k1` |
-| [AVX2 `-mavx2 -mfma`](https://godbolt.org/z/6s43a7bnb) | 44 instructions | same 7 `vfmadd`; every float constant is its own `vbroadcastss`; mask logic via `vblendvps` |
+| [AVX-512 `-march=znver4`](https://godbolt.org/z/djxbcG8Yb) | ~35 lines | 7 `vfmadd`; constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
+| [AVX2 `-mavx2 -mfma`](https://godbolt.org/z/f5PG3q1e8) | ~42 lines | the same 7 `vfmadd`; every float constant is its own `vbroadcastss`; the masked subtract becomes `vcmpps` + `vblendvps` |
 
-Both compile clean. Source: [`examples/simd_exp.cpp`](examples/simd_exp.cpp).
+Both compile clean, and neither calls `expf`. Source:
+[`examples/simd_exp.cpp`](examples/simd_exp.cpp).
 
 ## Documentation
 

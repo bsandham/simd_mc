@@ -81,8 +81,13 @@ are filtered out so that what remains is the instruction stream:
 
 | Target | Listing | What changes |
 |:--|:--|:--|
-| [AVX-512, `-march=znver4`](https://godbolt.org/z/5b33r6nrK) | 37 instructions | 7 `vfmadd`; float constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
-| [AVX2, `-mavx2 -mfma`](https://godbolt.org/z/6s43a7bnb) | 44 instructions | the same 7 `vfmadd`; every float constant is a separate `vbroadcastss` (AVX2 has no embedded broadcast); the masked subtract becomes `vcmpps` + `vblendvps` |
+| [AVX-512, `-march=znver4`](https://godbolt.org/z/djxbcG8Yb) | ~35 lines | 7 `vfmadd`; float constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
+| [AVX2, `-mavx2 -mfma`](https://godbolt.org/z/f5PG3q1e8) | ~42 lines | the same 7 `vfmadd`; every float constant is a separate `vbroadcastss` (AVX2 has no embedded broadcast); the masked subtract becomes `vcmpps` + `vblendvps` |
+
+The filters (`directives`, `labels`, `libraryCode`, `commentOnly`, `trim`) are stored
+in the shortlink, which is what keeps each pane down to the instruction stream: the
+unfiltered listing is 107 lines, most of it a `.LC` constant pool that tells a reader
+nothing. Turning the filters off in the UI shows it.
 
 Both are compiled from the same source with:
 
