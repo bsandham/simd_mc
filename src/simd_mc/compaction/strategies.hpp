@@ -47,7 +47,7 @@ void compact_lanes_avx2(LaneRegister<V, TrackMetadata, TrackWeight>& lanes,
     if constexpr (TrackWeight)
         lanes.survival_weight = __builtin_bit_cast(V, _mm256_permutevar8x32_ps(
             __builtin_bit_cast(__m256, lanes.survival_weight), indexes));
-    lanes.steps_remaining = __builtin_bit_cast(IntV, _mm256_permutevar8x32_epi32(
+    lanes.steps_remaining = __builtin_bit_cast(decltype(lanes.steps_remaining), _mm256_permutevar8x32_epi32(
         __builtin_bit_cast(__m256i, lanes.steps_remaining), indexes));
 
     V positions([](auto i) { return float(i); });
@@ -166,7 +166,7 @@ void compact_lanes_avx512(LaneRegister<V, TrackMetadata, TrackWeight>& lanes) {
     alignas(64) int32_t steps_buf[16];
     _mm512_mask_compressstoreu_epi32(steps_buf, live_mask, steps_raw);
     for (int i = n_live; i < 16; ++i) steps_buf[i] = 0;
-    lanes.steps_remaining = __builtin_bit_cast(IntV, _mm512_load_epi32(steps_buf));
+    lanes.steps_remaining = __builtin_bit_cast(decltype(lanes.steps_remaining), _mm512_load_epi32(steps_buf));
 
     // scalar shuffle
     std::array<LaneRole, W> new_role{};

@@ -28,6 +28,13 @@ struct CountingRng {
     FloatV next_uniform() { ++*uniforms; return FloatV(0.5f); }
 };
 
+// A deterministic final monitoring date with both knock-outs and survivors.
+struct AlternatingTerminal {
+    FloatV evolve(FloatV, FloatV, float) const {
+        return FloatV([](auto lane) { return lane % 2 == 0 ? 80.0f : 120.0f; });
+    }
+};
+
 template <typename Barrier>
 static std::pair<int, int> count_draws(Barrier barrier) {
     int normals = 0, uniforms = 0;
@@ -43,6 +50,30 @@ static std::pair<int, int> count_draws(Barrier barrier) {
 }
 
 int main() {
+    {
+        int normals = 0, uniforms = 0;
+        constexpr int width = FloatV::size();
+        constexpr int paths = 2 * width + 3;
+        MonteCarloEngine<FloatV, AlternatingTerminal, barriers::DownAndOut,
+            payoffs::Call, refill::Independent, compaction::EveryStep,
+            CountingRng> engine(AlternatingTerminal{},
+                barriers::DownAndOut{.level = 90.0f},
+                payoffs::Call{.strike = 100.0f},
+                refill::Independent{.total_steps = 1}, compaction::EveryStep{},
+                CountingRng{&normals, &uniforms});
+        const auto result = engine.run(paths, 1, 1.0f, 1.0f);
+        const int survivors = width + 1;
+        const double expected_mean = 20.0 * survivors / paths;
+        const double expected_m2 = survivors * (20.0 - expected_mean)
+            * (20.0 - expected_mean)
+            + (paths - survivors) * expected_mean * expected_mean;
+        assert(result.paths_simulated == paths && !result.truncated);
+        assert(result.live_lane_steps == paths);
+        assert(std::abs(result.price - expected_mean) < 1e-12);
+        assert(std::abs(result.welford_m2 - expected_m2) < 1e-10);
+        assert(std::abs(result.std_error
+            - std::sqrt(expected_m2 / (paths - 1) / paths)) < 1e-12);
+    }
     assert(count_draws(barriers::DownAndOut{.level = 80.0f})
         == std::pair(5, 0));
     assert(count_draws(barriers::DownAndOutBridge{.level = 80.0f, .vol = .2f})

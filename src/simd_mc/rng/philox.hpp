@@ -19,21 +19,22 @@ namespace detail {
 
 /// vectorised widening multiply: a[i] * b > (hi[i], lo[i]) for all lanes
 /// compiles to vpmuludq + vpsrlq + vpshufd (handles evn/odd lanes)
-inline void mulhilo(U32V a, uint32_t b, U32V& out_hi, U32V& out_lo) {
+template <typename UIntV>
+inline void mulhilo(UIntV a, uint32_t b, UIntV& out_hi, UIntV& out_lo) {
 #ifdef __AVX2__
-    if constexpr (U32V::size() == 8) {
+    if constexpr (UIntV::size() == 8) {
         const auto av = __builtin_bit_cast(__m256i, a);
         const auto bv = _mm256_set1_epi32(static_cast<int32_t>(b));
         const auto even = _mm256_mul_epu32(av, bv);
         const auto odd = _mm256_mul_epu32(_mm256_srli_epi64(av, 32), bv);
-        out_hi = __builtin_bit_cast(U32V,
+        out_hi = __builtin_bit_cast(UIntV,
             _mm256_blend_epi32(_mm256_srli_epi64(even, 32), odd, 0xaa));
-        out_lo = __builtin_bit_cast(U32V,
+        out_lo = __builtin_bit_cast(UIntV,
             _mm256_blend_epi32(even, _mm256_slli_epi64(odd, 32), 0xaa));
         return;
     }
 #endif
-    for (std::size_t i = 0; i < U32V::size(); ++i) {
+    for (std::size_t i = 0; i < UIntV::size(); ++i) {
         uint64_t product = uint64_t(uint32_t(a[i])) * b;
         out_hi[i] = uint32_t(product >> 32);
         out_lo[i] = uint32_t(product);
