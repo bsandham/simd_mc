@@ -72,19 +72,20 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 
 ## Read the assembly first
 
-[`simd_exp()`](https://godbolt.org/z/djxbcG8Yb) is the kernel that runs once per
-Monte Carlo step, per register of paths. Both links open with the listing's
-directives, labels and library code filtered out, so the pane is ~35 lines of
-instructions and nothing else — no `.LC` constant dumps, no framing. The filters
-are part of the link; switch them off and you get the 107-line listing instead.
+[One monitoring step](https://godbolt.org/z/5o4e18YTz) — the per-date bookkeeping for a
+whole register of paths, in **37 lines of assembly** with nothing else in the pane: no
+constant pool, no literal loads, no scalar loop over lanes. The loop body is the hot
+path of the whole engine:
 
-| Target | Listing | What changes |
-|:--|:--|:--|
-| [AVX-512 `-march=znver4`](https://godbolt.org/z/djxbcG8Yb) | ~35 lines | 7 `vfmadd`; constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
-| [AVX2 `-mavx2 -mfma`](https://godbolt.org/z/f5PG3q1e8) | ~42 lines | the same 7 `vfmadd`; every float constant is its own `vbroadcastss`; the masked subtract becomes `vcmpps` + `vblendvps` |
+| Source | Instructions |
+|:--|:--|
+| `spot += shock` | `vaddps` |
+| `alive &= spot > barrier` | `vcmpps` + `kandw` |
+| `steps_left -= 1` where alive | `vpcmpd` + masked `vpsubd` |
+| `finished = steps_left == 0` | `vptestnmd` + `kandw` |
 
-Both compile clean, and neither calls `expf`. Source:
-[`examples/simd_exp.cpp`](examples/simd_exp.cpp).
+GCC 14.1, `-march=znver4`, filters off — that is the whole listing. Source:
+[`examples/barrier_step.cpp`](examples/barrier_step.cpp).
 
 ## Documentation
 

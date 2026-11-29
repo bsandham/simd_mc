@@ -24,11 +24,13 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-      - name: Check the Compiler Explorer example still compiles and is accurate
+      - name: Check the Compiler Explorer examples still compile
         run: |
           g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY \
             examples/simd_exp.cpp -o /tmp/simd_exp_example
           /tmp/simd_exp_example
+          g++ -std=c++23 -O3 -march=native examples/barrier_step.cpp -o /tmp/barrier_step_example
+          /tmp/barrier_step_example
 
   bazel:
     name: Bazel

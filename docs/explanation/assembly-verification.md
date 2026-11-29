@@ -73,43 +73,62 @@ a helper takes a scalar `float`, everything downstream of it becomes scalar.
 
 ## Play with it without cloning anything
 
-[`examples/simd_exp.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/simd_exp.cpp)
-is a self-contained copy of `simd_mc::simd_exp` — the kernel that runs once per Monte
-Carlo step, per register of paths — with no library headers to include. It is the same
-source as these two Compiler Explorer links, where the listing's directives and labels
-are filtered out so that what remains is the instruction stream:
+[`examples/barrier_step.cpp`](https://github.com/bsandham/simd_mc/blob/main/examples/barrier_step.cpp)
+is the per-date bookkeeping from `monte_carlo_engine.hpp` in its own file: advance the
+register, test the barrier, decrement the step counter where the path is still alive,
+report finished lanes. [This Compiler Explorer link](https://godbolt.org/z/5o4e18YTz)
+opens on the whole thing — **37 lines**, no filters needed, and the loop body is the
+engine's hot path:
 
-| Target | Listing | What changes |
-|:--|:--|:--|
-| [AVX-512, `-march=znver4`](https://godbolt.org/z/djxbcG8Yb) | ~35 lines | 7 `vfmadd`; float constants fold into the operands as `{1to16}`; the masked subtract uses `k1` |
-| [AVX2, `-mavx2 -mfma`](https://godbolt.org/z/f5PG3q1e8) | ~42 lines | the same 7 `vfmadd`; every float constant is a separate `vbroadcastss` (AVX2 has no embedded broadcast); the masked subtract becomes `vcmpps` + `vblendvps` |
+| Source | Instructions |
+|:--|:--|
+| `spot += shock` | `vaddps` |
+| `alive &= spot > barrier` | `vcmpps` + `kandw` |
+| `steps_left -= 1` where alive | `vpcmpd` + masked `vpsubd` |
+| `finished = steps_left == 0` | `vptestnmd` + `kandw` |
 
-The filters (`directives`, `labels`, `libraryCode`, `commentOnly`, `trim`) are stored
-in the shortlink, which is what keeps each pane down to the instruction stream: the
-unfiltered listing is 107 lines, most of it a `.LC` constant pool that tells a reader
-nothing. Turning the filters off in the UI shows it.
+One packed instruction per source line, no scalar loop over lanes, and nothing else to
+scroll past. The listing is small because the file has no float literals at all: every
+constant is an integer immediate (`2`, `90`, `1`, `0`) or a runtime value, so there is
+no `.LC` constant pool. That is the reason this example exists in this shape and
+`simd_exp` does not — see below.
 
-Both are compiled from the same source with:
+Build it with the flags the link uses:
 
 ```
--std=c++23 -O3 -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-ident
--fno-stack-protector -fcf-protection=none -mno-vzeroupper
+-std=c++23 -O3 -march=znver4 -fno-asynchronous-unwind-tables -fno-unwind-tables
+-fno-ident -fno-stack-protector -fcf-protection=none -mno-vzeroupper
+-falign-loops=1 -falign-functions=1
 ```
 
-The last five flags only strip prologue and section noise from the listing; none of
-them change the maths or the vectorisation. `-march=znver4` is pinned so the AVX-512
-listing does not vary with whatever host Compiler Explorer happens to schedule.
+Everything after `-O3` only strips prologue, alignment and section noise from the
+listing; none of it changes the vectorisation. `-march=znver4` is pinned so the listing
+does not depend on whichever host Compiler Explorer happens to schedule.
 
-**Why no `-fopt-info-vec` report?** Because there is nothing for it to report: this is
-explicit SIMD. The auto-vectoriser is not involved, so `-fopt-info-vec-optimized`
-prints nothing for this file. The instruction mix *is* the evidence; a vectoriser
-report would only tell you about the scalar loop that builds the input.
+## Why `simd_exp` is not a link
 
-**Why no printf in the listing?** Printing the error against `std::exp` pulls the
-whole formatting machinery into the assembly pane, which is exactly the noise these
-links exist to avoid. The check is still there, behind a macro:
+`examples/simd_exp.cpp` is the same kind of extract — a self-contained copy of the
+vectorised `exp` — and it vectorises just as cleanly: 7 `vfmadd`, `vcvttps2dq` range
+reduction, `vpslld` for `2^n`, no `call expf`. But it has thirteen float coefficients,
+and x86 has no immediate operands for floats, so the assembler emits a ~40-line `.LC`
+constant pool underneath it. The listing is 107 lines even after every cleaning flag,
+which is well past the point where a reader can see the vectorisation at a glance.
+Rather than ship a link whose main content is a constant dump, verify that kernel with
+`grep` instead:
+
+```bash
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src src/main.cpp -o main.s
+grep -c "call.*expf" main.s    # 0
+```
+
+Its accuracy is checked in CI, which builds the file with `-DSIMD_MC_VERIFY` and fails
+if the worst relative error against `std::exp` exceeds `1e-6`:
 
 ```bash
 g++ -std=c++23 -O3 -march=native -DSIMD_MC_VERIFY examples/simd_exp.cpp -o /tmp/exp
 /tmp/exp    # 8-wide exp(): worst relative error 8.48e-08
 ```
+
+**Why no `-fopt-info-vec` report?** Because there is nothing for it to report: this is
+explicit SIMD. The auto-vectoriser is not involved, so `-fopt-info-vec-optimized`
+prints nothing for either example. The instruction mix *is* the evidence.
