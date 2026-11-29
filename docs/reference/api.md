@@ -55,6 +55,46 @@ reduction, so `price()` stays the default; the function exists because the
 crossover flips for very short-dated contracts, and it is a worked example of
 trading vector throughput for estimator precision.
 
+## Closed forms
+
+`#include <simd_mc/analytic/barrier.hpp>` prices a down-and-out call without any
+simulation at all, for the cases where the Monte Carlo is more than the problem
+needs:
+
+```cpp
+simd_mc::analytic::BarrierOption o{
+    .spot = 100.0, .strike = 100.0, .barrier = 80.0,
+    .rate = 0.05, .dividend = 0.0, .volatility = 0.20, .maturity = 1.0};
+
+double continuous = simd_mc::analytic::down_and_out_call(o);         // exact
+double monitored  = simd_mc::analytic::down_and_out_call_bgk(o, 252); // approximation
+```
+
+| Function | What it prices |
+|:--|:--|
+| `down_and_out_call(o)` | down-and-out call, continuous monitoring, no rebate — exact, a handful of normal CDFs |
+| `down_and_out_call_bgk(o, steps)` | the same formula at the barrier shifted by `bgk_shifted_barrier()`, approximating monitoring on `steps` equally spaced dates |
+| `bgk_shifted_barrier(barrier, vol, T, steps, up)` | the shifted level itself: `H*exp(-/+ beta*sigma*sqrt(T/steps))`, `beta = 0.5825971` |
+
+The shift is the Broadie–Glasserman–Kou continuity correction, which is the
+cheapest way to account for discretely monitored barriers. It is an
+**approximation**: its error grows as the barrier approaches spot and as
+monitoring gets sparser, and on a coarse grid near the barrier it can exceed the
+standard error of `price()`. Price the same contract with
+`barriers::DownAndOut` and compare before quoting it.
+
+```cpp
+auto mc = simd_mc::price(gbm, simd_mc::barriers::DownAndOut{.level = 80.0f},
+                         simd_mc::payoffs::Call{.strike = 100.0f}, config);
+// if analytic::down_and_out_call_bgk(o, config.n_steps) agrees with mc.price to
+// the accuracy you need, the simulation was unnecessary
+```
+
+Today the analytic header covers the down-and-out call only. Up-and-out and
+knock-in contracts follow from it by symmetry and parity on the continuous side,
+but the helpers are not shipped — for those, put the Monte Carlo and the closed
+form side by side yourself.
+
 ## Configuration
 
 ```cpp

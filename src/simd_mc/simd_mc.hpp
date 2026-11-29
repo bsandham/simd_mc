@@ -31,6 +31,9 @@
 // engine
 #include "engine/monte_carlo_engine.hpp"
 
+// closed forms
+#include "analytic/barrier.hpp"
+
 // convenience API
 #include "api/builder.hpp"
 #include "api/batch.hpp"

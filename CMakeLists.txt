@@ -51,9 +51,12 @@ add_test(NAME batch_pricing COMMAND test_batch)
 add_executable(test_conditional src/tests/test_conditional.cpp)
 target_link_libraries(test_conditional PRIVATE simd_mc)
 add_test(NAME conditional_final_step COMMAND test_conditional)
+add_executable(test_analytic src/tests/test_analytic.cpp)
+target_link_libraries(test_analytic PRIVATE simd_mc)
+add_test(NAME analytic_closed_form COMMAND test_analytic)
 
 # Three of these tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
-foreach(test_target test_vanilla test_barrier test_engine_invariants test_batch test_conditional)
+foreach(test_target test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 

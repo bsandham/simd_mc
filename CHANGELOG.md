@@ -5,6 +5,15 @@ Prose release notes. The numerical results behind each change live in
 
 ## Unreleased
 
+### Added
+
+- `simd_mc::analytic` (header `simd_mc/analytic/barrier.hpp`): a closed-form
+  down-and-out call for continuous monitoring, and a BGK shifted-barrier
+  approximation for discretely monitored contracts, so a caller can skip the
+  simulation when the discreteness correction is immaterial. Covered by
+  `test_analytic`, which checks it against the Monte Carlo engine in units of the
+  engine's own standard error.
+
 ### Documentation and tooling
 
 - Documentation site (ProperDocs with Material for MkDocs) published to
