@@ -36,6 +36,31 @@ jobs:
           cat /tmp/vec.rpt
           grep -q "loop vectorized" /tmp/vec.rpt
 
+      - name: Verify the vectorised structured engine is scalar-libm-free
+        run: |
+          g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc \
+            examples/structured_simd.cpp -o /tmp/structured_simd.s
+          for sym in expf logf sinf cosf; do
+            n=$(grep -c "call.*$sym" /tmp/structured_simd.s || true)
+            echo "call.*$sym: $n"
+            test "$n" -eq 0
+          done
+          for op in vfmadd vminps vmaxps vpxor; do
+            n=$(grep -c "$op" /tmp/structured_simd.s || true)
+            echo "$op: $n"
+            test "$n" -gt 0
+          done
+          # AVX-512 Philox widening multiply must stay vectorised on zmm, not
+          # fall back to the portable per-lane loop. Compiling is enough: no
+          # AVX-512 hardware is needed to read the assembly.
+          g++ -std=c++23 -O3 -march=skylake-avx512 -ffast-math -S -Isrc \
+            examples/structured_simd.cpp -o /tmp/structured_simd_512.s
+          total=$(grep -c "vpmuludq" /tmp/structured_simd_512.s || true)
+          packed=$(grep -c "vpmuludq.*zmm" /tmp/structured_simd_512.s || true)
+          echo "vpmuludq total: $total, on zmm: $packed"
+          test "$total" -gt 0
+          test "$total" -eq "$packed"
+
   bazel:
     name: Bazel
     runs-on: ubuntu-24.04
