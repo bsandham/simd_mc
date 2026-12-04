@@ -37,3 +37,11 @@
 // convenience API
 #include "api/builder.hpp"
 #include "api/batch.hpp"
+
+// structured products
+#include "structured/products.hpp"
+#include "structured/engine.hpp"
+#include "structured/engine_simd.hpp"
+#include "structured/risk.hpp"
+
+#include <simd_mc/structured/lifecycle.hpp>

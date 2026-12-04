@@ -7,6 +7,23 @@ Prose release notes. The numerical results behind each change live in
 
 ### Added
 
+- General scalar shared-path GBM pricing for Phoenix notes and rainbow options, with
+  paired quote-difference errors and finite-bump spot delta. Dated Phoenix
+  valuation replays historical fixings and separates known unpaid cashflows.
+  See [structured pricing](docs/structured_products.md), [lifecycle valuation](docs/phoenix-lifecycle.md)
+  and [benchmark results](docs/explanation/structured-benchmarks.md).
+- Vectorised structured pricing (`simd::price_phoenix` / `simd::price_rainbow`,
+  header `simd_mc/structured/engine_simd.hpp`): two-asset sheets sharing a
+  schedule use one SIMD lane per path and masked Phoenix/rainbow state machines.
+  The path loop has assembly checks for scalar libm calls.
+  OpenMP across blocks of paths, with per-block RNG streams so results are
+  bit-identical for any worker count. See
+  [vectorised structured pricing](docs/explanation/vectorised-structured.md).
+- Structured benchmark harness `benchmarks/benchmark_structured_simd.cpp`:
+  reports scalar-versus-vectorised ratios, ns and reference cycles per path, and a
+  provenance header; checks agreement between the two engines. See [how to benchmark](docs/explanation/benchmarking.md).
+- CMake package installation and the `simd_mc::simd_mc` imported target.
+
 - `simd_mc::analytic` (header `simd_mc/analytic/barrier.hpp`): a closed-form
   down-and-out call for continuous monitoring, and a BGK shifted-barrier
   approximation for discretely monitored contracts, so a caller can skip the
@@ -29,6 +46,18 @@ Prose release notes. The numerical results behind each change live in
 - `CONTRIBUTING.md`.
 
 ### Fixed
+
+- Philox's 32-bit widening multiply now has an AVX-512 case (`vpmuludq` on `zmm`
+  with a mask blend) and an SSE2 case, instead of falling back to a scalar
+  per-lane loop. No supported vector width is scalar any more: a width without
+  an implementation fails to compile instead of degrading silently.
+- The RNG's `uint32` to `(0,1)` conversion no longer loops over lanes with a
+  per-element cast; it uses the IEEE mantissa directly in four vector ops and no
+  longer depends on how libstdc++ implements the unsigned cast.
+- `avx512_compile` now performs a real compile (`-c`) instead of
+  `-fsyntax-only`, which does not diagnose an intrinsic used above its ISA
+  baseline. Added `philox_rng_sse2`, which builds and runs the RNG test at the
+  4-lane SSE2 baseline.
 
 - Release builds defined `NDEBUG`, which turned the assertion-based test binaries into
   no-ops. Test targets now compile with `-UNDEBUG`, so `ctest` on a Release build

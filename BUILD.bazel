@@ -18,6 +18,12 @@ cc_binary(
     deps = [":simd_mc"],
 )
 
+cc_binary(
+    name = "benchmark_structured_simd",
+    srcs = ["benchmarks/benchmark_structured_simd.cpp"],
+    deps = [":simd_mc"],
+)
+
 # -UNDEBUG: several tests assert(), and opt mode defines NDEBUG.
 [cc_test(
     name = "test_" + name,
@@ -32,4 +38,7 @@ cc_binary(
     "conditional",
     "engine_invariants",
     "vanilla",
+    "structured",
+    "structured_simd",
+    "lifecycle",
 ]]

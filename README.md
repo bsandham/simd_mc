@@ -6,7 +6,9 @@
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-blue.svg)](https://en.cppreference.com/w/cpp/23)
 [![GCC 11+](https://img.shields.io/badge/GCC-11%2B-blue.svg)](https://gcc.gnu.org/projects/cxx-status.html)
 
-**Stream-compacting barrier-option Monte Carlo in C++23 `std::experimental::simd`.**
+**Monte Carlo pricing for barrier options and structured products in C++23.**
+The barrier API uses stream-compacting `std::experimental::simd`. Structured
+products have a general scalar shared-path engine and a restricted SIMD path.
 Header-only, no dependencies beyond a C++23 standard library and optionally OpenMP.
 
 A knock-out barrier option dies the moment its path touches the barrier — but in a
@@ -25,7 +27,7 @@ after:   [LIVE] [LIVE] [LIVE] [LIVE] [NEW]  [NEW]  [NEW]  [NEW]
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build --output-on-failure     # 6 targets, seconds
+ctest --test-dir build --output-on-failure     # tests, seconds
 ./build/main                                   # demo: 7 pricing scenarios
 ```
 
@@ -45,6 +47,49 @@ Requirements: GCC 11+ (libstdc++ is the only implementation of
 `std::experimental::simd`), `-std=c++23`, x86-64. Bazel users: `bazel test //...`,
 see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-bazel/).
 
+To install the headers and consume them from another CMake project:
+
+```bash
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/path/to/prefix
+cmake --install build
+```
+
+```cmake
+find_package(simd_mc CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE simd_mc::simd_mc)
+```
+
+Set `CMAKE_PREFIX_PATH` to the install prefix when configuring the consumer.
+The installed target requires C++23 and propagates OpenMP when it was found and
+enabled during installation (`SIMD_MC_ENABLE_OPENMP=OFF` disables it).
+
+## Structured products
+
+The structured pricing API models correlated GBM assets and prices worst-of
+Phoenix notes and best/worst rainbow options on shared paths. It reports quote
+standard errors and paired differences to the first quote; observation and
+payment times are distinct. See the [contract details and usage example](docs/structured_products.md).
+
+For eight compatible sheets, shared paths reduced median single-worker CPU latency
+from 86.48 to 31.28 ms for rainbow options and from 229.82 to 78.30 ms for
+Phoenix notes in one local measurement. Paired standard errors quantify sampling
+uncertainty in quote differences. See [structured benchmarks](docs/explanation/structured-benchmarks.md)
+for the workload and caveats.
+
+The SIMD path (`simd::price_phoenix` / `simd::price_rainbow`) evolves one
+path per lane for two-asset sheets with a shared schedule. Other supported asset
+counts and heterogeneous schedules use the general scalar engine. Numerical checks
+include a two-asset best-of call against the Stulz formula and Phoenix cases
+against deterministic and scalar references; they do not validate every contract
+or model. See [vectorised structured pricing](docs/explanation/vectorised-structured.md)
+and the [current comparison](docs/explanation/current-comparison.md) for scope,
+measurements and caveats.
+
+The engine also supports [dated Phoenix lifecycle valuation](docs/phoenix-lifecycle.md)
+and [paired finite-bump spot delta](docs/structured_products.md). It is a
+research and prototyping tool; calendars, operational settlement, broader risk,
+market data integration and validation remain among the [production gaps](docs/production-roadmap.md).
+
 ## Why believe the numbers
 
 - **[Assembly-verified kernels.](https://bsandham.github.io/simd_mc/explanation/assembly-verification/)**
@@ -54,10 +99,10 @@ see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-b
 - **Validated against closed form.** Vanilla against Black-Scholes, barriers against the
   continuous-monitoring analytical price, knock-in via put-call parity, and the
   Brownian-bridge correction cutting discrete-monitoring error 9.1x.
-- **Measured, not asserted.** Eight compatible quotes in one shared-path batch: 76.4 ms
+- **Barrier batch measurement.** Eight compatible barrier quotes in one shared-path batch: 76.4 ms
   versus 694.5 ms as eight separate prices (9.1x). Details and caveats in
   [benchmark results](https://bsandham.github.io/simd_mc/explanation/benchmarks/).
-- **Tests gate it.** Six CTest targets on GCC 14 in CI, including a compile-only check
+- **Tests gate it.** CTest targets on GCC 14 in CI, including a compile-only check
   of the AVX-512 path on hosts that cannot run it.
 
 | Feature | Verified in assembly |
@@ -98,6 +143,14 @@ kernels are explicit SIMD and too long to read as a listing — they are checked
 | [API overview](https://bsandham.github.io/simd_mc/reference/api/) | entry points, config, result fields |
 | [Generated C++ reference](https://bsandham.github.io/simd_mc/api/) | every symbol, from clang (MrDocs) |
 | [Run the benchmarks](https://bsandham.github.io/simd_mc/how-to/run-the-benchmarks/) | reproduce every table |
+| [Benchmark results](docs/explanation/benchmarks.md) | barrier and batch measurements |
+| [Current structured comparison](docs/explanation/current-comparison.md) | current CPU pricing comparisons and caveats |
+| [Vectorised structured pricing](docs/explanation/vectorised-structured.md) | SIMD scope, validation and implementation |
+| [Structured benchmarks](docs/explanation/structured-benchmarks.md) | structured-product measurements and caveats |
+| [FinancePy comparison](docs/explanation/financepy-benchmark.md) | independent rainbow comparison and timing |
+| [Structured product pricing](docs/structured_products.md) | contracts, conventions and examples |
+| [Phoenix lifecycle valuation](docs/phoenix-lifecycle.md) | dated fixings and seasoned valuation |
+| [Production roadmap](docs/production-roadmap.md) | deployment gaps and acceptance criteria |
 | [Add a model or payoff](https://bsandham.github.io/simd_mc/how-to/add-a-model-or-payoff/) | one struct, one method |
 | [Literature](https://bsandham.github.io/simd_mc/explanation/literature/) | the papers behind the numerics |
 

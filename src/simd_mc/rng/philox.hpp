@@ -7,7 +7,7 @@
 
 #include "../core/simd_compat.hpp"
 #include <cstdint>
-#ifdef __AVX2__
+#if defined(__AVX512F__) || defined(__AVX2__)
 #include <immintrin.h>
 #endif
 
@@ -18,11 +18,33 @@ using U32V = stdx::rebind_simd_t<uint32_t, FloatV>;
 namespace detail {
 
 /// vectorised widening multiply: a[i] * b > (hi[i], lo[i]) for all lanes
-/// compiles to vpmuludq + vpsrlq + vpshufd (handles evn/odd lanes)
+///
+/// Every supported vector width has a real SIMD implementation; there is no
+/// scalar per-lane fallback. A width without one fails to compile instead of
+/// silently running eight times slower, which is exactly the failure mode this
+/// library exists to argue against.
+///   AVX-512 (16 lanes): vpmuludq + vpsrlq + mask blend
+///   AVX2    ( 8 lanes): vpmuludq + vpsrlq + vpblendd
+///   SSE2    ( 4 lanes): vpmuludq + vpsrlq + vpblendd
 template <typename UIntV>
 inline void mulhilo(UIntV a, uint32_t b, UIntV& out_hi, UIntV& out_lo) {
-#ifdef __AVX2__
-    if constexpr (UIntV::size() == 8) {
+    // Only the even 32-bit elements are multiplied, so the odd lanes are shifted
+    // into place and blended back.
+    if constexpr (UIntV::size() == 16) {
+#if defined(__AVX512F__)
+        const auto av = __builtin_bit_cast(__m512i, a);
+        const auto bv = _mm512_set1_epi32(static_cast<int32_t>(b));
+        const auto even = _mm512_mul_epu32(av, bv);
+        const auto odd = _mm512_mul_epu32(_mm512_srli_epi64(av, 32), bv);
+        out_hi = __builtin_bit_cast(UIntV,
+            _mm512_mask_blend_epi32(0xAAAA, _mm512_srli_epi64(even, 32), odd));
+        out_lo = __builtin_bit_cast(UIntV,
+            _mm512_mask_blend_epi32(0xAAAA, even, _mm512_slli_epi64(odd, 32)));
+#else
+        static_assert(UIntV::size() == 0, "16-lane Philox requires AVX-512F");
+#endif
+    } else if constexpr (UIntV::size() == 8) {
+#if defined(__AVX2__)
         const auto av = __builtin_bit_cast(__m256i, a);
         const auto bv = _mm256_set1_epi32(static_cast<int32_t>(b));
         const auto even = _mm256_mul_epu32(av, bv);
@@ -31,13 +53,31 @@ inline void mulhilo(UIntV a, uint32_t b, UIntV& out_hi, UIntV& out_lo) {
             _mm256_blend_epi32(_mm256_srli_epi64(even, 32), odd, 0xaa));
         out_lo = __builtin_bit_cast(UIntV,
             _mm256_blend_epi32(even, _mm256_slli_epi64(odd, 32), 0xaa));
-        return;
-    }
+#else
+        static_assert(UIntV::size() == 0, "8-lane Philox requires AVX2");
 #endif
-    for (std::size_t i = 0; i < UIntV::size(); ++i) {
-        uint64_t product = uint64_t(uint32_t(a[i])) * b;
-        out_hi[i] = uint32_t(product >> 32);
-        out_lo[i] = uint32_t(product);
+    } else if constexpr (UIntV::size() == 4) {
+#if defined(__SSE2__)
+        // SSE2 has no variable blend, so interleave the halves with 2 unpacks
+        // and 2 lane shuffles instead of a mask blend.
+        const auto av = __builtin_bit_cast(__m128i, a);
+        const auto bv = _mm_set1_epi32(static_cast<int32_t>(b));
+        const auto even = _mm_mul_epu32(av, bv);
+        const auto odd = _mm_mul_epu32(_mm_srli_epi64(av, 32), bv);
+        const auto lo_pair = _mm_unpacklo_epi32(even, odd);   // e0_lo o0_lo e0_hi o0_hi
+        const auto hi_pair = _mm_unpackhi_epi32(even, odd);   // e1_lo o1_lo e1_hi o1_hi
+        out_lo = __builtin_bit_cast(UIntV, _mm_shuffle_ps(
+            __builtin_bit_cast(__m128, lo_pair),
+            __builtin_bit_cast(__m128, hi_pair), _MM_SHUFFLE(1, 0, 1, 0)));
+        out_hi = __builtin_bit_cast(UIntV, _mm_shuffle_ps(
+            __builtin_bit_cast(__m128, lo_pair),
+            __builtin_bit_cast(__m128, hi_pair), _MM_SHUFFLE(3, 2, 3, 2)));
+#else
+        static_assert(UIntV::size() == 0, "4-lane Philox requires SSE2");
+#endif
+    } else {
+        static_assert(UIntV::size() == 0,
+                      "no vectorised 32x32->64 multiply for this vector width");
     }
 }
 
@@ -60,15 +100,16 @@ inline U32V philox_hash_vec(U32V lo, U32V hi, U32V key) {
 }
 
 /// vectorised uint32 >  float in (0, 1).
-/// compiles to: vpord + vcvtdq2ps + vmulps
+///
+/// The mantissa trick avoids depending on how a signed integer to float cast is
+/// implemented: keep the high 23 bits, OR them into the mantissa of 1.0f, read
+/// the result back as a float in [1, 2), and subtract one. The forced low bit
+/// keeps the result strictly positive, so Box-Muller's log() never sees zero.
+/// Four vector ops, no lane extraction.
+///   vpsrld + vpord + vpord + vsubps
 inline FloatV u32_to_float01_vec(U32V x) {
-    x = x | U32V(1u);
-    // need unsigned >  float, but stdx::static_simd_cast treats as signed
-    // use standard (x | 1) * (1/2^32) approach via per-element conversion since stdx doesn't provide unsigned > float directly
-    FloatV result;
-    for (std::size_t i = 0; i < FloatV::size(); ++i)
-        result[i] = float(uint32_t(x[i])) * (1.0f / 4294967296.0f);
-    return result;
+    const U32V mantissa = ((x >> U32V(9)) | U32V(1u)) | U32V(0x3F800000u);
+    return __builtin_bit_cast(FloatV, mantissa) - FloatV(1.0f);
 }
 
 } // namespace detail

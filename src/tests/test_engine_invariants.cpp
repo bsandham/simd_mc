@@ -3,6 +3,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -129,17 +130,22 @@ int main() {
     assert(std::abs(merged.welford_m2 - 116.0) < 1e-12);
     assert(std::abs(merged.lane_utilisation - 10.0 / 12.0) < 1e-12);
 
-    // The SIMD round and counter carry must agree with scalar Philox.
+    // The SIMD round and counter carry must agree with scalar Philox, and the
+    // uint32 -> (0,1) conversion must match the documented mantissa trick:
+    // keep the high 23 bits, force the low bit so the result is strictly
+    // positive, OR them into the mantissa of 1.0f and subtract one.
     for (uint64_t start : {0ull, 0xfffffffcull, 0x12345678fffffff9ull}) {
         rng::Philox<FloatV> rng(123456789u);
         rng.counter_ = start;
         for (int batch = 0; batch < 8; ++batch) {
             auto actual = rng.next_uniform();
             for (std::size_t lane = 0; lane < FloatV::size(); ++lane) {
-                uint32_t bits = scalar_hash(start + batch * FloatV::size() + lane,
-                                            123456789u) | 1u;
-                float expected = float(bits) * (1.0f / 4294967296.0f);
+                const uint32_t bits = scalar_hash(start + batch * FloatV::size() + lane,
+                                                  123456789u);
+                const uint32_t mantissa = ((bits >> 9) | 1u) | 0x3F800000u;
+                const float expected = std::bit_cast<float>(mantissa) - 1.0f;
                 assert(actual[lane] == expected);
+                assert(actual[lane] > 0.0f && actual[lane] < 1.0f);
             }
         }
     }

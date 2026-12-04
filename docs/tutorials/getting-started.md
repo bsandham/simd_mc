@@ -32,9 +32,8 @@ that a number did not come from a thread-count artefact.
 ctest --test-dir build --output-on-failure
 ```
 
-Six targets run: four convergence suites against closed-form prices, an engine
-invariant suite, and a compile-only AVX-512 syntax check of the same headers.
-The whole run takes seconds; there is no reference-data directory to get stale.
+The suite includes convergence checks against closed-form prices, engine
+invariants, structured-product checks, and an AVX-512 compile check.
 
 ## Run the demo
 
@@ -96,3 +95,22 @@ If those greps return non-zero, the compiler did not inline the kernels — see
 - [Run the benchmarks](../how-to/run-the-benchmarks.md) to reproduce the published numbers.
 - [Build without CMake](../how-to/build-with-bazel.md) if the project you are adding this
   to already uses Bazel.
+
+## Install
+
+Install the headers and CMake package to a prefix:
+
+```bash
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/path/to/prefix
+cmake --install build
+```
+
+In the consuming project, set `CMAKE_PREFIX_PATH` to that prefix and link:
+
+```cmake
+find_package(simd_mc CONFIG REQUIRED)
+target_link_libraries(your_target PRIVATE simd_mc::simd_mc)
+```
+
+The target requires C++23 and propagates OpenMP when enabled and found during
+installation. Set `SIMD_MC_ENABLE_OPENMP=OFF` when configuring to disable it.

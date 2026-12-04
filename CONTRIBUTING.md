@@ -35,6 +35,32 @@ grep -c "call.*logf" main.s    # 0
 If you add a new claim to the README or the docs, add the command that verifies it to
 [assembly verification](docs/explanation/assembly-verification.md) in the same commit.
 
+### No scalar fallbacks
+
+**No code path may be scalar because of the target instruction set.** If a vector
+width lacks an implementation, add one or fail the build — never fall back to a
+per-lane loop. A silent fallback is the same bug as a de-vectorised kernel, just
+written on purpose: it compiles, it is correct, and it is eight times slower with
+no signal. Every supported width therefore has its own code, selected with
+`if constexpr` and guarded by a `static_assert` that fires when one is missing:
+
+| Vector width | ISA | Example: Philox 32×32→64 |
+|--:|:--|:--|
+| 4 floats | SSE2 (x86-64 baseline) | `pmuludq` + 2 unpack + 2 shuffle |
+| 8 floats | AVX2 | `vpmuludq` + `vpblendd` |
+| 16 floats | AVX-512 | `vpmuludq` on `zmm` + mask blend |
+
+Two exceptions, both narrow: scalar code is allowed where it *is* the
+specification (the double-precision reference engine in
+`src/simd_mc/structured/engine.hpp`, which exists to validate the fast path and to
+price what the vectorised path does not cover), and where it runs once at setup
+rather than per path or per step.
+
+Note that `-fsyntax-only` does **not** catch an intrinsic used above its ISA
+baseline — that failure comes from `always_inline` during code generation. Use
+`-c` when checking a new ISA, which is what the `avx512_compile` and
+`philox_rng_sse2` tests do.
+
 ## Changing behaviour
 
 - **New policy** (model, barrier, payoff, refill, compaction): implement the concept

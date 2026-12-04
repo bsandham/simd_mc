@@ -1,5 +1,5 @@
 site_name: simd_mc
-site_description: Stream-compacting barrier-option Monte Carlo with std::experimental::simd
+site_description: C++23 Monte Carlo pricing for barrier options and structured products
 site_url: https://bsandham.github.io/simd_mc/
 repo_url: https://github.com/bsandham/simd_mc
 repo_name: bsandham/simd_mc
@@ -50,10 +50,18 @@ nav:
       - Build without CMake: how-to/build-with-bazel.md
   - Reference:
       - API overview: reference/api.md
+      - Structured product pricing: structured_products.md
+      - Phoenix lifecycle valuation: phoenix-lifecycle.md
       - Generated C++ reference: api/index.html
   - Explanation:
       - The dead lane problem: explanation/dead-lanes.md
       - Architecture: explanation/architecture.md
       - Assembly verification: explanation/assembly-verification.md
       - Benchmark results: explanation/benchmarks.md
+      - How to benchmark: explanation/benchmarking.md
+      - Vectorised structured pricing: explanation/vectorised-structured.md
+      - Current structured comparison: explanation/current-comparison.md
+      - Structured benchmarks: explanation/structured-benchmarks.md
+      - FinancePy comparison: explanation/financepy-benchmark.md
+      - Production roadmap: production-roadmap.md
       - Literature: explanation/literature.md

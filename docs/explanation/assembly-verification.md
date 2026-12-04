@@ -57,6 +57,54 @@ replaced the polynomial with a libm call (`-ffast-math` off, or a different
 | `sqrt()` | `vsqrtps` | 1 | 0 |
 | Bit reinterpretation | `__builtin_bit_cast` → `ret` | 0 | 0 |
 
+## Structured engine
+
+The vectorised structured path (`simd::price_phoenix` / `simd::price_rainbow` in
+`structured/engine_simd.hpp`) reuses these kernels with one SIMD lane per path,
+and its payoff state machine is masked selects rather than branches. Verify it
+with the same greps (see [vectorised structured pricing](vectorised-structured.md)
+for the full table and scope):
+
+```bash
+g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/structured_simd.s
+grep -c "call.*expf" /tmp/structured_simd.s    # 0
+grep -c "call.*logf" /tmp/structured_simd.s    # 0
+grep -c "call.*sinf" /tmp/structured_simd.s    # 0
+grep -c "call.*cosf" /tmp/structured_simd.s    # 0
+grep -c "vfmadd"     /tmp/structured_simd.s    # > 0
+grep -c "vminps"     /tmp/structured_simd.s    # > 0
+grep -c "vmaxps"     /tmp/structured_simd.s    # > 0
+grep -c "vpxor"      /tmp/structured_simd.s    # > 0
+```
+
+For the 16-lane AVX-512 widening multiply in Philox:
+
+```bash
+g++ -std=c++23 -O3 -march=skylake-avx512 -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/s.s
+grep -c "vpmuludq.*zmm" /tmp/s.s    # equals the total vpmuludq count
+```
+
+There is no scalar fallback at any width. The 4-lane SSE2 baseline uses
+`pmuludq` with 2 unpacks and 2 shuffles rather than a per-lane loop:
+
+```bash
+g++ -std=c++23 -O3 -march=x86-64 -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/s4.s
+sed -n '/one_uniform/,/^\\.LFE/p' /tmp/s4.s | grep -cE 'pmuludq'   # > 0
+grep -cE '\b(imul|mulq)\b' /tmp/s4.s                                 # 0 in the RNG
+```
+
+Note that `-fsyntax-only` will **not** catch an intrinsic used above its ISA
+baseline; that diagnostic only fires during code generation. Use `-c` when
+checking a new width, which is what the `avx512_compile` and `philox_rng_sse2`
+CTest targets do.
+
+| Structured work | Instructions |
+|:--|:--|
+| Worst/best performance | `vminps` / `vmaxps` |
+| Coupon / autocall / downside masks | `vcmpps` → `k`-register + `vblend` |
+| Correlated GBM step | `vfmadd` + polynomial `exp` |
+| Philox normal pairs | `vpmuludq` + `vpxor` |
+
 ## Keeping the claim honest
 
 Two rules when you change a kernel:

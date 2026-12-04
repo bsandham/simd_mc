@@ -1,28 +1,48 @@
 cmake_minimum_required(VERSION 3.25)
 project(simd_mc LANGUAGES CXX)
 
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(simd_mc INTERFACE)
+add_library(simd_mc::simd_mc ALIAS simd_mc)
+target_compile_features(simd_mc INTERFACE cxx_std_23)
 option(SIMD_MC_ENABLE_OPENMP "Enable OpenMP pricing workers" ON)
+set(SIMD_MC_PACKAGE_USES_OPENMP OFF)
 if(SIMD_MC_ENABLE_OPENMP)
     find_package(OpenMP COMPONENTS CXX)
     if(OpenMP_CXX_FOUND)
         target_link_libraries(simd_mc INTERFACE OpenMP::OpenMP_CXX)
+        set(SIMD_MC_PACKAGE_USES_OPENMP ON)
     endif()
 endif()
-target_include_directories(simd_mc INTERFACE src/)
+target_include_directories(simd_mc INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_options(simd_mc INTERFACE
-    -O3
-    -march=native
-    -ffast-math
-    -Wall -Wextra -Wpedantic
-    -std=c++23
+    $<BUILD_INTERFACE:-O3;-march=native;-ffast-math;-Wall;-Wextra;-Wpedantic;-std=c++23>
 )
+
+install(TARGETS simd_mc EXPORT simd_mcTargets)
+install(DIRECTORY src/simd_mc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT simd_mcTargets NAMESPACE simd_mc::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
+configure_package_config_file(cmake/simd_mcConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfig.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
 
 add_executable(main src/main.cpp)
 target_link_libraries(main PRIVATE simd_mc)
+
+# Vectorised structured pricing demo: simd::price_phoenix / simd::price_rainbow.
+# Compiled to assembly in CI to verify no scalar libm calls survive.
+add_executable(structured_simd examples/structured_simd.cpp)
+target_link_libraries(structured_simd PRIVATE simd_mc)
 
 
 add_executable(basic_barrier benchmarks/basic_barrier.cpp )
@@ -35,6 +55,8 @@ add_executable(benchmark_optimisations benchmarks/benchmark_optimisations.cpp)
 target_link_libraries(benchmark_optimisations PRIVATE simd_mc)
 add_executable(benchmark_sustained benchmarks/benchmark_sustained.cpp)
 target_link_libraries(benchmark_sustained PRIVATE simd_mc)
+add_executable(benchmark_structured_simd benchmarks/benchmark_structured_simd.cpp)
+target_link_libraries(benchmark_structured_simd PRIVATE simd_mc)
 enable_testing()
 add_executable(test_vanilla src/tests/test_vanilla.cpp )
 target_link_libraries(test_vanilla PRIVATE simd_mc)
@@ -55,16 +77,50 @@ add_executable(test_analytic src/tests/test_analytic.cpp)
 target_link_libraries(test_analytic PRIVATE simd_mc)
 add_test(NAME analytic_closed_form COMMAND test_analytic)
 
-# Three of these tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
-foreach(test_target test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic)
+add_executable(test_structured src/tests/test_structured.cpp)
+target_link_libraries(test_structured PRIVATE simd_mc)
+add_test(NAME structured_products COMMAND test_structured)
+
+add_executable(test_structured_simd src/tests/test_structured_simd.cpp)
+target_link_libraries(test_structured_simd PRIVATE simd_mc)
+add_test(NAME structured_simd COMMAND test_structured_simd)
+
+add_executable(test_philox src/tests/test_philox.cpp)
+target_link_libraries(test_philox PRIVATE simd_mc)
+target_compile_options(test_philox PRIVATE -UNDEBUG)
+add_test(NAME philox_rng COMMAND test_philox)
+
+# The RNG has no scalar fallback: every supported vector width has its own
+# multiply path. Build the same test forced to the 4-lane SSE2 baseline so the
+# narrow path cannot silently rot, and so a missing implementation fails the
+# build instead of quietly running scalar.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    add_executable(test_philox_sse2 src/tests/test_philox.cpp)
+    target_include_directories(test_philox_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(test_philox_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
+    add_test(NAME philox_rng_sse2 COMMAND test_philox_sse2)
+endif()
+
+# These tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
+foreach(test_target test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_philox)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 
 # Compile the wider ISA without executing instructions unsupported by this host.
+# This must be a real compile (-c), not -fsyntax-only: the latter parses the
+# templates without instantiating them, so a missing 16-lane implementation
+# would pass unnoticed.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     add_test(NAME avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
-        -std=c++23 -O3 -march=skylake-avx512 -fsyntax-only
+        -std=c++23 -O3 -march=skylake-avx512 -c
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_engine_invariants.cpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_engine_invariants.cpp"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/avx512_compile.o")
 endif()
+
+add_executable(test_lifecycle src/tests/test_lifecycle.cpp)
+target_link_libraries(test_lifecycle PRIVATE simd_mc)
+target_compile_options(test_lifecycle PRIVATE -UNDEBUG)
+add_test(NAME phoenix_lifecycle COMMAND test_lifecycle)
