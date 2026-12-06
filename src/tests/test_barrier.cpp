@@ -3,6 +3,11 @@
 #include <simd_mc/simd_mc.hpp>
 #include <cstdio>
 #include <cmath>
+#include <bit>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <stdexcept>
 
 static double norm_cdf(double x) {
     return 0.5 * std::erfc(-x / std::sqrt(2.0));
@@ -173,6 +178,69 @@ int main() {
         // bridge should be closer to analytical (continuous monitoring) price but with MC noise this isn't guaranteed every run, so use generous tolerance
         bool ok = err_bridge < err_hard + 0.5;
         std::printf("  Bridge less than or equal to Hard+noise: %s\n", ok ? "PASS" : "FAIL");
+        if (ok) ++pass; else ++fail;
+    }
+
+    std::printf("Test: discrete double knock-out boundaries and validation\n");
+    {
+        barriers::DoubleKnockOut barrier{80.0f, 120.0f};
+        bool ok = !barrier.initially_alive(80.0f) && !barrier.initially_alive(120.0f)
+            && barrier.initially_alive(100.0f);
+        FloatV spots([](auto lane) { return lane % 4 == 0 ? 80.0f :
+            lane % 4 == 1 ? 120.0f : lane % 4 == 2 ? 100.0f : 130.0f; });
+        auto alive = barrier.check(FloatV(100.0f), spots, FloatV(0.5f), 0.1f, MaskV(true));
+        for (std::size_t lane = 0; lane < FloatV::size(); ++lane)
+            ok = ok && (alive[lane] == (lane % 4 == 2));
+        auto prior_dead = barrier.check(FloatV(100.0f), FloatV(100.0f), FloatV(0.5f), 0.1f, MaskV(false));
+        ok = ok && none_of(prior_dead);
+        const float inf = std::bit_cast<float>(uint32_t{0x7f800000});
+        const float nan = std::bit_cast<float>(uint32_t{0x7fc00000});
+        for (auto bounds : {std::pair{0.0f, 120.0f}, std::pair{-1.0f, 120.0f},
+                            std::pair{120.0f, 120.0f}, std::pair{121.0f, 120.0f},
+                            std::pair{80.0f, inf}, std::pair{nan, 120.0f},
+                            std::pair{80.0f, nan}}) {
+            try { (void)barriers::DoubleKnockOut{bounds.first, bounds.second}; ok = false; }
+            catch (const std::invalid_argument&) {}
+        }
+        std::printf("  Boundaries and invalid bounds: %s\n", ok ? "PASS" : "FAIL");
+        if (ok) ++pass; else ++fail;
+    }
+
+    std::printf("Test: double knock-out against independent discrete GBM simulation\n");
+    {
+        constexpr int paths = 200000, steps = 24;
+        constexpr double lower = 85.0, upper = 120.0, strike = 100.0;
+        std::mt19937 generator(7103);
+        std::normal_distribution<double> normal;
+        double call_sum = 0.0, put_sum = 0.0;
+        for (int i = 0; i < paths; ++i) {
+            double spot = 100.0;
+            bool alive = true;
+            for (int step = 0; step < steps; ++step) {
+                spot *= std::exp((0.03 - 0.5 * 0.2 * 0.2) / steps +
+                                 0.2 / std::sqrt(double(steps)) * normal(generator));
+                alive = alive && spot > lower && spot < upper;
+            }
+            if (alive) { call_sum += std::max(spot - strike, 0.0); put_sum += std::max(strike - spot, 0.0); }
+        }
+        auto config = SimConfig{.initial_spot = 100.0f, .n_paths = paths,
+            .n_steps = steps, .T = 1.0f, .risk_free_rate = 0.03f, .n_threads = 1,
+            .compaction_threshold = int(FloatV::size())};
+        auto model = models::GBM{.risk_free_rate = 0.03f, .volatility = 0.2f};
+        auto call = price(model, barriers::DoubleKnockOut{float(lower), float(upper)},
+                          payoffs::Call{.strike = float(strike)}, config);
+        auto put = price(model, barriers::DoubleKnockOut{float(lower), float(upper)},
+                         payoffs::Put{.strike = float(strike)}, config);
+        check("Double KO call", call.price, call_sum / paths * std::exp(-0.03), 0.08);
+        check("Double KO put", put.price, put_sum / paths * std::exp(-0.03), 0.08);
+        bool ok = call.paths_simulated == paths && put.paths_simulated == paths &&
+                  !call.truncated && !put.truncated && call.live_lane_steps < paths * steps;
+        for (float initial : {80.0f, 120.0f}) {
+            config.initial_spot = initial;
+            auto dead = price(model, barriers::DoubleKnockOut{80.0f, 120.0f}, payoffs::Call{}, config);
+            ok = ok && dead.price == 0 && dead.paths_simulated == paths;
+        }
+        std::printf("  Refills and initial touches: %s\n", ok ? "PASS" : "FAIL");
         if (ok) ++pass; else ++fail;
     }
 
