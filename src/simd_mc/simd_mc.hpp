@@ -14,6 +14,7 @@
 
 // barriers
 #include "barriers/single_barrier.hpp"
+#include "barriers/double_knock_out.hpp"
 #include "barriers/none.hpp"
 
 // payoffs
