@@ -29,6 +29,10 @@ struct CountingRng {
     FloatV next_uniform() { ++*uniforms; return FloatV(0.5f); }
 };
 
+struct NeverCompact {
+    bool maybe_compact(LaneRegister<FloatV>&) { return false; }
+};
+
 // A deterministic final monitoring date with both knock-outs and survivors.
 struct AlternatingTerminal {
     FloatV evolve(FloatV, FloatV, float) const {
@@ -52,6 +56,27 @@ static std::pair<int, int> count_draws(Barrier barrier) {
 
 int main() {
     {
+        constexpr int width = FloatV::size();
+        LaneRegister<FloatV> lanes;
+        lanes.clear();
+        lanes.alive = FloatV::mask_type(false);
+        lanes.needs_refill = FloatV::mask_type(true);
+        compaction::Adaptive adaptive{.threshold = width + 1};
+        assert(adaptive.maybe_compact(lanes));
+
+        models::GBM model{.volatility = 0.0f};
+        model.set_timestep(0.5f);
+        int normals = 0, uniforms = 0;
+        MonteCarloEngine<FloatV, models::GBM, barriers::DownAndOut,
+            payoffs::Call, refill::Independent, compaction::Adaptive,
+            CountingRng, true> engine(model, barriers::DownAndOut{.level = 90.0f},
+                payoffs::Call{.strike = 50.0f},
+                refill::Independent{.initial_spot = 100.0f, .total_steps = 2},
+                adaptive, CountingRng{&normals, &uniforms});
+        const auto result = engine.run(width + 1, 2, 0.5f, 1.0f);
+        assert(result.paths_simulated == width + 1 && !result.truncated);
+    }
+    {
         int normals = 0, uniforms = 0;
         constexpr int width = FloatV::size();
         constexpr int paths = 2 * width + 3;
@@ -74,6 +99,18 @@ int main() {
         assert(std::abs(result.welford_m2 - expected_m2) < 1e-10);
         assert(std::abs(result.std_error
             - std::sqrt(expected_m2 / (paths - 1) / paths)) < 1e-12);
+    }
+    {
+        models::GBM model{.volatility = 0.0f};
+        model.set_timestep(0.5f);
+        int normals = 0, uniforms = 0;
+        MonteCarloEngine<FloatV, models::GBM, barriers::DownAndOut,
+            payoffs::Call, refill::Independent, NeverCompact, CountingRng, true>
+            engine(model, barriers::DownAndOut{.level = 90.0f}, payoffs::Call{},
+                refill::Independent{.initial_spot = 100.0f, .total_steps = 2},
+                NeverCompact{}, CountingRng{&normals, &uniforms});
+        const auto result = engine.run(FloatV::size() + 1, 2, 0.5f, 1.0f);
+        assert(result.truncated && result.paths_simulated == FloatV::size());
     }
     assert(count_draws(barriers::DownAndOut{.level = 80.0f})
         == std::pair(5, 0));

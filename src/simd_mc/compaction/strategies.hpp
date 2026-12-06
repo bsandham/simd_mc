@@ -304,7 +304,7 @@ struct Adaptive {
     bool maybe_compact(LaneRegister<V, TrackMetadata, TrackWeight>& lanes,
                        bool clear_tail = true) {
         int dead_count = popcount(lanes.needs_refill);
-        if (dead_count < threshold) return false;
+        if (dead_count < threshold && dead_count < static_cast<int>(V::size())) return false;
         detail::compact_lanes(lanes, clear_tail);
         return true;
     }

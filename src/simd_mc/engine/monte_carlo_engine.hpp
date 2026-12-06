@@ -79,8 +79,13 @@ public:
                 lanes.needs_refill = !lanes.alive;
                 refill_available(lanes, paths_admitted, n_paths);
                 if (paths_done >= n_paths) break;
+                // A custom compaction strategy may decline to refill even an
+                // empty register. No further path can then make progress.
+                if (none_of(lanes.alive)) {
+                    was_truncated = true;
+                    break;
+                }
                 if (n_steps == 1) continue;
-                if (none_of(lanes.alive)) continue;
             }
 
             V Z = rng_.next_normal();
