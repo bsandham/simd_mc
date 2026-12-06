@@ -62,6 +62,37 @@ auto batch = simd_mc::price_batch(
 // batch.quotes[i] -> price, std_error, paths_simulated, lane_utilisation
 ```
 
+### `price_batch_compact`
+
+```cpp
+inline BatchResult price_batch_compact(models::GBM model, std::span<const BatchQuote> quotes,
+                                       SimConfig config, std::span<const double> weights = {});
+```
+
+This opt-in alternative accepts the same discrete, zero-rebate up/down knock-out
+calls and puts and shared grid as `price_batch`. Monitoring includes the initial
+spot and every simulation step, including maturity; touching a barrier knocks
+out the quote. A path remains live until every quote on it has knocked out or it
+reaches maturity. Completed lanes are reused for new paths. `compaction_threshold` controls when
+vacant lanes are packed: positive values are clamped to the SIMD width; zero
+or negative values select the default (one for at least 128 steps, two for
+shorter grids). Vacancies below the threshold are refilled in place, and packing
+stops after all paths have been admitted. Optional weights must
+match the quote count; the pathwise portfolio estimate includes quote covariance.
+
+`price_batch` uses fixed blocks, while the compact route can reduce issued work
+when many paths terminate early. Compaction and per-completion bookkeeping also
+cost time, so benchmark the actual quote sheet. Compaction changes which random
+numbers are assigned to paths: even with the same internal seed, the two routes
+need not produce identical estimates. Compare differences against their standard
+errors. Neither API takes a user-supplied seed.
+
+Every quote and the optional portfolio share the batch's work counters:
+`live_lane_steps` counts live paths evolved across steps, `issued_lane_steps`
+counts SIMD lane slots issued for evolution (including inactive slots), and
+`lane_utilisation` is their ratio, or zero when no work was issued. These are
+batch-level measures, not individual quote survival rates.
+
 ### `price_conditional_last_step`
 
 Opt-in conditional estimator for built-in GBM, discrete single barriers and
@@ -160,7 +191,7 @@ struct SimConfig {
 | `n_paths` | exact path count, not a multiple of the SIMD width; lanes are refilled until it is met |
 | `n_steps` | monitoring dates per path; 252 is daily for one year |
 | `n_threads` | `0` auto-detects, `1` forces serial — use it when comparing numbers |
-| `compaction_threshold` | live-lane count below which compaction runs; `0` uses the calibrated sweep value |
+| `compaction_threshold` | vacant-lane count at which compaction runs; `0` uses the calibrated sweep value |
 
 ## Result
 

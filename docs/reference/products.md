@@ -16,7 +16,7 @@ Include `<simd_mc/simd_mc.hpp>` for the pricing APIs below.
 
 For knock-in parity, an analytical vanilla value minus a simulated knock-out retains the latter's sampling uncertainty and numerical error. Rare knock-ins can have substantial relative sampling noise and cancellation error. BGK approximation error can grow near the barrier or with sparse monitoring. See the [API overview](api.md) for the formulas and configuration.
 
-`price_conditional_last_step` integrates the final GBM transition for discrete single-barrier European calls and puts. `price_batch` shares GBM paths across discrete up/down knock-out call/put quotes with the same initial spot, maturity and grid. Optional weights produce a portfolio estimate that accounts for covariance between quotes.
+`price_conditional_last_step` integrates the final GBM transition for discrete single-barrier European calls and puts. `price_batch` shares GBM paths across discrete up/down knock-out call/put quotes with the same initial spot, maturity and grid. `price_batch_compact` offers the same contracts with lane reuse after all quotes on a path have knocked out. Optional weights produce a portfolio estimate that accounts for covariance between quotes.
 
 ## Phoenix and rainbow details
 

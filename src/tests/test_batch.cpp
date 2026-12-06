@@ -59,4 +59,76 @@ int main() {
     const double tolerance = 5.0 * std::hypot(single.std_error,
                                                 batch.quotes[0].std_error);
     assert(std::abs(single.price - batch.quotes[0].price) < tolerance);
+    // Streaming compaction retains pathwise covariance and exact tail counts.
+    auto compact = price_batch_compact(models::GBM{.volatility = 0.20f}, quotes,
+                                       config, doubled_weights);
+    assert(compact.quotes.size() == quotes.size());
+    for (const auto& quote : compact.quotes)
+        assert(quote.paths_simulated == config.n_paths);
+    assert(compact.quotes[2].price == 0.0);
+    assert(compact.portfolio);
+    assert(std::abs(compact.portfolio->price - 2 * compact.quotes[0].price) < 1e-10);
+    assert(std::abs(compact.portfolio->std_error - 2 * compact.quotes[0].std_error) < 1e-10);
+    auto compact_dead = price_batch_compact(models::GBM{.volatility = 0.20f}, all_dead, config);
+    assert(compact_dead.quotes[0].paths_simulated == config.n_paths);
+    assert(compact_dead.quotes[0].price == 0.0);
+    assert(compact_dead.quotes[0].issued_lane_steps == 0);
+    const double compact_tolerance = 5.0 * std::hypot(batch.quotes[0].std_error,
+                                                       compact.quotes[0].std_error);
+    assert(std::abs(batch.quotes[0].price - compact.quotes[0].price) < compact_tolerance);
+    const std::array cancel_weights{1.0, -1.0, 3.0, 0.0};
+    auto cancelled = price_batch_compact(models::GBM{.volatility = 0.20f}, quotes,
+                                         config, cancel_weights);
+    assert(cancelled.portfolio && cancelled.portfolio->price == 0.0);
+    assert(cancelled.portfolio->std_error == 0.0);
+    // Both directions stay alive until their own barriers are crossed; the
+    // deterministic rising path also tests maturity monitoring and tails.
+    const SimConfig deterministic{.initial_spot = 100.0f, .n_paths = 19,
+                                  .n_steps = 4, .T = 1.0f, .n_threads = 1};
+    const std::array mixed{
+        BatchQuote{.direction = barriers::Direction::Up, .barrier = 102.0f, .strike = 90.0f},
+        BatchQuote{.direction = barriers::Direction::Up, .barrier = 106.0f, .strike = 90.0f},
+        BatchQuote{.direction = barriers::Direction::Down, .barrier = 99.0f, .strike = 90.0f},
+        BatchQuote{.direction = barriers::Direction::Down, .barrier = 100.0f, .strike = 90.0f}};
+    auto deterministic_batch = price_batch_compact(models::GBM{.risk_free_rate = 0.08f, .volatility = 0.0f},
+                                                    mixed, deterministic);
+    assert(deterministic_batch.quotes[0].price == 0.0);
+    assert(deterministic_batch.quotes[1].price == 0.0);
+    assert(deterministic_batch.quotes[2].price > 0.0);
+    assert(deterministic_batch.quotes[3].price == 0.0);
+    for (const auto& quote : deterministic_batch.quotes)
+        assert(quote.paths_simulated == deterministic.n_paths && quote.std_error == 0.0);
+    bool rejected = false;
+    try { price_batch_compact(models::GBM{}, quotes, config, std::span<const double>(weights).first(1)); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    assert(rejected);
+    // Every sparse survivor mask keeps all four path fields associated.
+    for (unsigned bits = 0; bits < (1u << FloatV::size()); ++bits) {
+        FloatV spot([](auto i) { return float(10 + i); });
+        FloatV low([](auto i) { return float(20 + i); });
+        FloatV high([](auto i) { return float(30 + i); });
+        IntV steps([](auto i) { return int(40 + i); });
+        FloatV::mask_type survivors(false);
+        for (unsigned i = 0; i < FloatV::size(); ++i) survivors[i] = bits & (1u << i);
+        batch_detail::compact_state(survivors, spot, low, high, steps);
+        unsigned out = 0;
+        for (unsigned i = 0; i < FloatV::size(); ++i) if (bits & (1u << i)) {
+            assert(spot[out] == float(10 + i));
+            assert(low[out] == float(20 + i));
+            assert(high[out] == float(30 + i));
+            assert(steps[out] == int(40 + i));
+            ++out;
+        }
+    }
+    const SimConfig one_vector{.initial_spot = 100.0f, .n_paths = simd_width,
+                               .n_steps = 8, .T = 1.0f, .n_threads = 1};
+    const std::array no_ko{BatchQuote{.barrier = 0.0f, .strike = 100.0f}};
+    auto fixed_one = price_batch(models::GBM{}, no_ko, one_vector);
+    auto compact_one = price_batch_compact(models::GBM{}, no_ko, one_vector);
+    assert(std::abs(fixed_one.quotes[0].price - compact_one.quotes[0].price) < 1e-12);
+    assert(std::abs(fixed_one.quotes[0].std_error - compact_one.quotes[0].std_error) < 1e-12);
+    const std::array tight{BatchQuote{.barrier = 99.0f, .strike = 100.0f}};
+    auto tight_result = price_batch_compact(models::GBM{}, tight, config);
+    assert(tight_result.quotes[0].paths_simulated == config.n_paths);
+    assert(tight_result.quotes[0].live_lane_steps < std::int64_t(config.n_paths) * config.n_steps / 2);
 }

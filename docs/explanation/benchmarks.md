@@ -18,6 +18,32 @@ GCC 16.1 / AVX2 on an Intel i5-14600KF, 100,000 paths per quote, 252 steps:
 Median of three runs. The shared-path win scales with how many quotes share a
 monitoring grid; a single quote gets none of it.
 
+## Compact barrier batches
+
+On an Intel i5-13420H (Linux, GCC 14.2, `-O3 -mavx2 -mfma -ffast-math
+-fopenmp`), the following single-worker run used CPU 0, 100,000 paths, 252
+steps and eight down-and-out calls. Times are medians of nine runs after
+warmup, alternating order. The near barriers range from 98 to 96.25, the remote
+barriers from 50 to 57, and the mixed barriers from 85 to 95.5. Initial spot is
+100, volatility 0.2, rate 0.05 and maturity one year. Strikes run from 90 to 104.
+
+| Sheet | Fixed ms | Compact ms | Fixed / compact | Fixed / compact utilisation | Fixed / compact issued lane-steps | Fixed / compact live lane-steps |
+|:--|--:|--:|--:|:--|:--|:--|
+| Near | 103.612 | 44.975 | 2.30 | 36.34% / 99.94% | 23,546,624 / 8,563,984 | 8,555,863 / 8,559,238 |
+| Remote | 115.369 | 118.992 | 0.97 | 100.00% / 100.00% | 25,200,000 / 25,200,000 | 25,199,388 / 25,199,612 |
+| Mixed | 110.974 | 102.243 | 1.09 | 81.83% / 99.98% | 25,198,400 / 20,624,784 | 20,618,679 / 20,621,502 |
+
+For the first quote in each sheet, fixed and compact estimates (standard errors)
+were respectively 4.6373 (0.0431) and 4.6434 (0.0429), 16.7350 (0.0552) and
+16.7409 (0.0551), and 15.5865 (0.0566) and 15.6167 (0.0565). All 24 quote
+estimates differed by less than five times the quadrature sum of their standard
+errors. Paths use different random-number assignments, so work and estimates
+will differ. These timings are workload and machine dependent; the remote sheet
+illustrates the cost when there is little work to eliminate.
+
+Reproduce with `benchmarks/benchmark_batch_compact.cpp`; its header gives the
+compile and pinned-run commands, and its CSV reports every quote and work count.
+
 ## Sustained latency on fixed cores (Windows, OpenMP)
 
 Windows 11, GCC 16.1.0 (ucrt64), 100,003 paths, 252 steps, `S=K=100`, `T=1`,

@@ -100,6 +100,13 @@ and [paired finite-bump spot delta](docs/structured_products.md). It is a
 research and prototyping tool; calendars, operational settlement, broader risk,
 market data integration and validation remain among the [production gaps](docs/production-roadmap.md).
 
+For compatible discrete barrier quotes, `price_batch` shares paths across the
+sheet. `price_batch_compact` also reuses lanes after every quote on a path has
+knocked out; it can help early-termination workloads, while bookkeeping can
+outweigh the savings. Both support covariance-aware portfolio weights. See the
+[batch API](docs/reference/api.md#price_batch_compact) for work metrics and
+random-stream details.
+
 ## Why believe the numbers
 
 - **[Assembly-verified kernels.](https://bsandham.github.io/simd_mc/explanation/assembly-verification/)**

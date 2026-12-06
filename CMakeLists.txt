@@ -107,6 +107,10 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
     target_include_directories(test_engine_invariants_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(test_engine_invariants_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME engine_invariants_sse2 COMMAND test_engine_invariants_sse2)
+    add_executable(test_batch_sse2 src/tests/test_batch.cpp)
+    target_include_directories(test_batch_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(test_batch_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
+    add_test(NAME batch_pricing_sse2 COMMAND test_batch_sse2)
     add_executable(test_philox_sse2 src/tests/test_philox.cpp)
     target_include_directories(test_philox_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(test_philox_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
@@ -137,6 +141,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_american.cpp"
         -o "${CMAKE_CURRENT_BINARY_DIR}/american_avx512_compile.o")
+    add_test(NAME batch_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
+        -std=c++23 -O3 -march=skylake-avx512 -ffast-math -c
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_batch.cpp"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/batch_avx512_compile.o")
     add_test(NAME structured_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -ffast-math -c
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
