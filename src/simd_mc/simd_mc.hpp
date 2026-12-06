@@ -31,6 +31,9 @@
 // engine
 #include "engine/monte_carlo_engine.hpp"
 
+// American option lattice
+#include "lattice/american.hpp"
+
 // closed forms
 #include "analytic/barrier.hpp"
 

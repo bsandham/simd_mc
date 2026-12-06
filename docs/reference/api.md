@@ -27,12 +27,11 @@ inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> qu
                                SimConfig config, std::span<const double> weights = {});
 ```
 
-Prices several discrete barrier quotes that share one simulated path. Each quote
-is evaluated against the same path, so the marginal cost of a quote is a barrier
-compare plus a payoff compare. Quotes must share GBM parameters, initial spot,
-maturity and monitoring grid; bridge-monitored contracts are not eligible. Pass
-`weights` to also get a pathwise portfolio estimate — its standard error includes
-the covariance between quotes, which is only visible because they share draws.
+Prices several discrete barrier quotes on shared GBM paths. The path evolution,
+terminal payoff, weighted portfolio payoff, and per-lane statistics use SIMD.
+Quotes share GBM parameters, initial spot, maturity, and monitoring grid.
+Pass `weights` to get a pathwise portfolio estimate whose standard error
+accounts for covariance between quotes.
 
 ```cpp
 std::array quotes{
@@ -54,6 +53,37 @@ workloads measured in this repository the CDF cost outweighed the variance
 reduction, so `price()` stays the default; the function exists because the
 crossover flips for very short-dated contracts, and it is a worked example of
 trading vector throughput for estimator precision.
+
+### `lattice::price_american`
+
+```cpp
+#include <simd_mc/lattice/american.hpp>
+
+simd_mc::lattice::AmericanOption option{
+    .type = simd_mc::payoffs::OptionType::Put,
+    .spot = 100.0, .strike = 100.0, .rate = 0.05,
+    .dividend = 0.02, .volatility = 0.20, .maturity = 1.0,
+    .steps = 1000};
+double price = simd_mc::lattice::price_american(option);
+```
+
+This standalone Cox–Ross–Rubinstein lattice prices a single-asset American
+vanilla call or put under risk-neutral GBM with constant rate, continuous
+dividend yield and volatility. It checks exercise at every lattice time node,
+including the initial date and maturity. The price is deterministic and subject
+to lattice discretization. Check convergence as `steps` increases.
+
+Inputs must be finite, spot and strike positive, volatility and maturity
+nonnegative, and `steps` positive. Zero maturity returns intrinsic value. With
+zero volatility the pricer evaluates exercise on the deterministic path at the
+grid dates. For positive volatility, the grid must admit a risk-neutral
+probability between zero and one. Increasing `steps` can make a coarse grid
+usable. Invalid parameters or probabilities throw `std::invalid_argument`.
+Unrepresentable numerical ranges throw `std::overflow_error`. Terminal setup is
+scalar, and backward induction uses SIMD across lattice nodes.
+
+See the [native QuantLib comparison](../explanation/american-benchmarks.md)
+for pricing times and numerical differences at several step counts.
 
 ## Closed forms
 
@@ -176,9 +206,9 @@ when you report a timing; it is the single biggest confounder.
 ## Constraints worth knowing
 
 - GCC only. `std::experimental::simd` is not implemented in libc++ or MSVC's STL.
-- `-march=native` is in the CMake interface flags. For portable binaries set your
-  own flags; the portable compaction fallback is selected automatically when
-  `VCOMPRESSPS` is unavailable.
+- The in-tree CMake build uses `-march=native`. An installed CMake target uses the
+  consumer's architecture flags. Numeric lane compaction uses SSE2 shuffles,
+  AVX2 permutations or AVX-512 compress instructions on the corresponding builds.
 - The batch API supports discrete monitoring only.
 - `price` with `n_paths <= 0` or `n_steps <= 0` returns a zeroed result rather
   than throwing.

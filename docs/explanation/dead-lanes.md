@@ -41,7 +41,7 @@ The mechanisms behind that number:
 
 | Mechanism | Implementation |
 |:--|:--|
-| lane selection | AVX-512 `VCOMPRESSPS`, table-driven permutation on AVX2, portable fallback otherwise |
+| lane selection | AVX-512 `VCOMPRESSPS`, AVX2 permutations, SSE2 numeric shuffles, and a portable fallback |
 | refill | fresh paths, with antithetic (sign-flipped) normal draws preferred so recovered lanes are not statistically distinct |
 | when to compact | `compaction::Adaptive` measures live-lane density and skips compaction when the shuffle costs more than it recovers (`EveryStep` forces it, for comparison) |
 | path accounting | an `IntV` step counter tracks per-lane remaining steps so exactly `n_paths` paths are simulated |

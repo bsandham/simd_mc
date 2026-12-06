@@ -77,6 +77,8 @@ public:
     }
     std::size_t asset_count() const { return terms_.reference_spots.size(); }
     const std::vector<double>& observation_times() const { return terms_.observation_times; }
+    const PhoenixTerms& terms() const { return terms_; }
+    double accrued_coupon_rate() const { return accrued_; }
     void reset() { next_ = 0; accrued_ = 0; done_ = false; }
     Cashflow observe(std::size_t i, std::span<const double> spots) {
         detail::observation(i, next_, done_, spots, asset_count());
@@ -126,6 +128,7 @@ public:
     }
     std::size_t asset_count() const { return terms_.reference_spots.size(); }
     const std::vector<double>& observation_times() const { return times_; }
+    const RainbowTerms& terms() const { return terms_; }
     void reset() { done_ = false; }
     Cashflow observe(std::size_t i, std::span<const double> spots) {
         detail::observation(i, 0, done_, spots, asset_count());

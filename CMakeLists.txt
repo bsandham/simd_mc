@@ -73,6 +73,10 @@ add_test(NAME batch_pricing COMMAND test_batch)
 add_executable(test_conditional src/tests/test_conditional.cpp)
 target_link_libraries(test_conditional PRIVATE simd_mc)
 add_test(NAME conditional_final_step COMMAND test_conditional)
+add_executable(test_american src/tests/test_american.cpp)
+target_link_libraries(test_american PRIVATE simd_mc)
+add_test(NAME american_lattice COMMAND test_american)
+
 add_executable(test_analytic src/tests/test_analytic.cpp)
 target_link_libraries(test_analytic PRIVATE simd_mc)
 add_test(NAME analytic_closed_form COMMAND test_analytic)
@@ -96,14 +100,22 @@ add_test(NAME philox_rng COMMAND test_philox)
 # build instead of quietly running scalar.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    add_executable(test_engine_invariants_sse2 src/tests/test_engine_invariants.cpp)
+    target_include_directories(test_engine_invariants_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(test_engine_invariants_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
+    add_test(NAME engine_invariants_sse2 COMMAND test_engine_invariants_sse2)
     add_executable(test_philox_sse2 src/tests/test_philox.cpp)
     target_include_directories(test_philox_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(test_philox_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME philox_rng_sse2 COMMAND test_philox_sse2)
+    add_executable(test_american_sse2 src/tests/test_american.cpp)
+    target_include_directories(test_american_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(test_american_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
+    add_test(NAME american_lattice_sse2 COMMAND test_american_sse2)
 endif()
 
 # These tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
-foreach(test_target test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_philox)
+foreach(test_target test_american test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_philox)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 
@@ -113,6 +125,11 @@ endforeach()
 # would pass unnoticed.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    add_test(NAME american_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
+        -std=c++23 -O3 -march=skylake-avx512 -c
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_american.cpp"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/american_avx512_compile.o")
     add_test(NAME avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -c
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"

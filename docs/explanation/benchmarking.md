@@ -73,7 +73,7 @@ run it locally when you want the strongest possible statement.
 Eight Phoenix sheets and eight rainbow sheets, two correlated GBM assets,
 spots and references 100, 20% volatility, 0.5 correlation, 5% rate, 100,000
 paths, seed 42. Both engines price all eight on shared paths. The scalar engine
-is `structured::price`, the vectorised engine is `simd::price_phoenix` /
+is `structured::scalar::price`, the vectorised engine is `simd::price_phoenix` /
 `simd::price_rainbow`.
 
 The engines use different RNG streams (splitmix64 versus Philox), so equal seeds

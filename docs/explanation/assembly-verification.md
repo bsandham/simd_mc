@@ -29,7 +29,7 @@ replaced the polynomial with a libm call (`-ffast-math` off, or a different
 | SIMD step counter | `vpcmpd` + masked `vpsubd` + `vpcmpeqd` on an `IntV` register |
 | Zero-cost bit reinterpretation | `__builtin_bit_cast` compiles to `ret` |
 | SIMD floor | `vcvttps2dq` + `vcvtdq2ps` + masked `vsubps` |
-| AVX-512 `VCOMPRESSPS` and table-driven AVX2 compaction | `vcompressps` with AVX-512; `vpermps` with a load-time permutation table on AVX2 |
+| Numeric lane compaction | `vcompressps` on AVX-512, `vpermps` on AVX2, and immediate shuffles on SSE2. The forced-SSE2 `engine_invariants_sse2` test exercises all four-lane masks. |
 | OpenMP threading with Chan's parallel Welford merge | per-worker chunk loop, no shared accumulator |
 | Brownian-bridge correction is compile-time optional | bridge code absent from `DownAndOut`, present in `DownAndOutBridge` |
 | Adaptive compaction threshold | threshold compare + branch around the shuffle |
@@ -63,7 +63,10 @@ The vectorised structured path (`simd::price_phoenix` / `simd::price_rainbow` in
 `structured/engine_simd.hpp`) reuses these kernels with one SIMD lane per path,
 and its payoff state machine is masked selects rather than branches. Verify it
 with the same greps (see [vectorised structured pricing](vectorised-structured.md)
-for the full table and scope):
+for the full table and scope). These are smoke checks over the whole translation
+unit, not proof that every hot-loop operation is vectorised: unrelated packed
+instructions can satisfy them, and scalar lane loops need not call libm. Inspect
+the relevant function bodies when changing validation or accumulation:
 
 ```bash
 g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/structured_simd.s
@@ -113,7 +116,7 @@ Two rules when you change a kernel:
    is silent: the code still compiles, the answer is still right, it is just
    eight times slower.
 2. **Check the wide ISA compiles.** `ctest` includes an `avx512_compile` target
-   that syntax-checks the engine headers with `-march=skylake-avx512` on a host
+   that compiles the engine headers with `-march=skylake-avx512` on a host
    that may not support it, so the `VCOMPRESSPS` path cannot rot unnoticed.
 
 Interleaved `simd` code is easy to read and easy to de-vectorise by accident. If

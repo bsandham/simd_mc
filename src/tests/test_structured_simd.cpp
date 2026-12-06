@@ -33,6 +33,10 @@ int main() {
     const double ph_expected = (100.0 + 2.0) * std::exp(-0.05 * 0.25);
     assert(std::abs(ph[0].mean - ph_expected) < 1e-3);
     assert(ph[0].std_error == 0.0);
+    const auto ph_small = simd::price_phoenix(flat, std::vector{phoenix_terms({1, 1, 1, 1})}, 2, 123, 1);
+    assert(ph_small[0].mean == ph[0].mean);
+    assert(ph_small[0].std_error == 0.0);
+
 
     // Rainbow: best-of call, zero vol -> spot 100*exp(0.05) at maturity.
     RainbowTerms rt{.reference_spots = {100, 100}, .maturity = 1, .payment_time = 1,
@@ -41,6 +45,22 @@ int main() {
     const double rb_expected = 100.0 * (1.0 - std::exp(-0.05));
     assert(std::abs(rb[0].mean - rb_expected) < 1e-3);
     assert(rb[0].std_error == 0.0);
+
+    // A deterministic leg just below a threshold must retain its double
+    // comparison even when the other asset is simulated in packed lanes.
+    for (int fixed = 0; fixed < 2; ++fixed) {
+        Market mixed{{100, 10000}, {0, .01}, {0, 0}, {{1, 0}, {0, 1}}, 0};
+        if (fixed == 1) {
+            mixed.spots = {10000, 100};
+            mixed.volatilities = {.01, 0};
+        }
+        auto terms = phoenix_terms({0, 0, 0, 0});
+        terms.coupon_barriers.assign(4, 1.0 + 1e-9);
+        terms.downside_barrier = 1.0 + 1e-9;
+        auto result = simd::price_phoenix(mixed, std::vector{terms}, 4097, 42, 2);
+        assert(std::abs(result[0].mean - 100.0) < 0.001);
+        assert(result[0].std_error == 0.0);
+    }
 
     // ---- two-asset rainbow vs the Stulz closed form ------------------------
     Market m{{100, 100}, {0.2, 0.2}, {0, 0}, {{1, 0.5}, {0.5, 1}}, 0.05};
@@ -63,7 +83,7 @@ int main() {
         scalar_products.emplace_back(t);
         simd_terms.push_back(t);
     }
-    auto scalar_quote = price(m, scalar_products, 100000, 42, 1);
+    auto scalar_quote = scalar::price(m, scalar_products, 100000, 42, 1);
     auto simd_quote = simd::price_phoenix(m, simd_terms, 100000, 42);
     for (int i = 0; i < 8; ++i) {
         const double combined = std::sqrt(scalar_quote[i].std_error * scalar_quote[i].std_error +
@@ -87,12 +107,86 @@ int main() {
         auto serial_phoenix = simd::price_phoenix(m, simd_terms, 100000, 42, 1);
         for (int i = 0; i < 8; ++i) {
             assert(parallel_rainbow[i].mean == r[i].mean);
+            assert(parallel_rainbow[i].std_error == r[i].std_error);
+            assert(parallel_rainbow[i].difference == r[i].difference);
+            assert(parallel_rainbow[i].difference_std_error == r[i].difference_std_error);
             assert(parallel_phoenix[i].mean == serial_phoenix[i].mean);
             assert(parallel_phoenix[i].std_error == serial_phoenix[i].std_error);
+            assert(parallel_phoenix[i].difference == serial_phoenix[i].difference);
+            assert(parallel_phoenix[i].difference_std_error == serial_phoenix[i].difference_std_error);
         }
     }
 
+    // A partial SIMD block must not contribute unused lanes to the moments.
+    // Compare with an independently known constant payoff, including the paired difference.
+    for (std::size_t count : {std::size_t(2), simd::W, simd::W + 1, std::size_t(256), std::size_t(257)}) {
+        auto flat_quotes = simd::price_rainbow(flat, std::vector{rt, rt}, count, 42, 1);
+        assert(std::abs(flat_quotes[0].mean - rb_expected) < 1e-3);
+        assert(flat_quotes[0].std_error == 0.0);
+        assert(flat_quotes[1].difference == 0.0);
+        assert(flat_quotes[1].difference_std_error == 0.0);
+        auto parallel = simd::price_rainbow(flat, std::vector{rt, rt}, count, 42, 2);
+        assert(parallel[0].mean == flat_quotes[0].mean);
+        assert(parallel[0].std_error == flat_quotes[0].std_error);
+    }
+
+    // Range validation must reject nonzero subnormals and overflow even when
+    // the compiler is allowed to assume finite float values.
+    using simd::detail_simd::DoubleV;
+    using simd::detail_simd::invalid_range;
+    const auto all = typename DoubleV::mask_type(true);
+    assert(!invalid_range(DoubleV(0.0), all));
+    assert(invalid_range(DoubleV(std::numeric_limits<double>::infinity()), all));
+    assert(!invalid_range(DoubleV(std::numeric_limits<float>::min()), all));
+    assert(invalid_range(DoubleV(double(std::numeric_limits<float>::min()) / 2), all));
+    assert(invalid_range(DoubleV(-double(std::numeric_limits<float>::min()) / 2), all));
+    assert(invalid_range(DoubleV(double(std::numeric_limits<float>::max()) * 2), all));
+    assert(!invalid_range(DoubleV(double(std::numeric_limits<float>::max()) * 2), typename DoubleV::mask_type(false)));
+
+    // Distinct lane sequences merged after a partial block must give the same
+    // mean and variance as an independent scalar long-double calculation.
+    simd::detail_simd::VectorMoments moments;
+    simd::detail_simd::Moments expected;
+    for (std::size_t block = 0; block < 3; ++block) {
+        const std::size_t lanes = block == 2 ? 2 : simd::W;
+        DoubleV x([&](auto lane) { return 100000.0 + 3.0 * block + double(lane); });
+        moments.add(x, double(block + 1), simd::detail_simd::widen_mask(simd::detail_simd::live_lanes(lanes)));
+        for (std::size_t lane = 0; lane < lanes; ++lane) expected.add(100000.0L + 3.0L * block + lane);
+    }
+    simd::detail_simd::Moments actual;
+    moments.merge_into(actual, 3, 2);
+    assert(actual.n == expected.n);
+    assert(std::abs(actual.mean - expected.mean) < 1e-10L);
+    assert(std::abs(actual.standard_error() - expected.standard_error()) < 1e-10);
+
+    // A large common offset must not lose the small between-lane variance.
+    // Exercise both complete and partial blocks, including inactive lanes.
+    for (std::size_t tail_count : {std::size_t(0), std::size_t(1), simd::W - 1}) {
+        simd::detail_simd::VectorMoments shifted;
+        simd::detail_simd::Moments reference;
+        for (std::size_t block = 0; block < 3; ++block) {
+            const std::size_t lanes = block == 2 && tail_count ? tail_count : simd::W;
+            DoubleV x([&](auto lane) { return 1073741824.0 + 128.0 * (block + std::size_t(lane)); });
+            shifted.add(x, double(block + 1), simd::detail_simd::widen_mask(simd::detail_simd::live_lanes(lanes)));
+            for (std::size_t lane = 0; lane < lanes; ++lane)
+                reference.add(1073741824.0L + 128.0L * (block + lane));
+        }
+        simd::detail_simd::Moments reduced;
+        shifted.merge_into(reduced, 3, tail_count);
+        assert(reduced.n == reference.n);
+        assert(std::abs(reduced.mean - reference.mean) < 1e-6L);
+        assert(std::abs(reduced.m2 - reference.m2) < 1e-7L * reference.m2);
+    }
+
     // ---- scope guards ------------------------------------------------------
+    simd::FloatV spot0(100.0f), spot1(100.0f), zero(0.0f);
+    simd::FloatV tail_shock([](auto lane) { return lane < 2 ? 0.0f : 100.0f; });
+    assert(simd::detail_simd::evolve(spot0, spot1, tail_shock, zero,
+        simd::detail_simd::live_lanes(2), 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f));
+    assert(spot0[0] == 100.0f && spot0[1] == 100.0f);
+    assert(!simd::detail_simd::evolve(spot0, spot1, tail_shock, zero,
+        simd::MaskV(true), 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f));
+
     bool threw = false;
     try { (void)simd::price_rainbow(Market{{100}, {0.2}, {0}, {{1}}, 0.05}, std::vector{rt}, 100); }
     catch (const std::invalid_argument&) { threw = true; }

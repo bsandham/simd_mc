@@ -52,9 +52,9 @@ int main(int argc, char** argv) {
         const std::vector<Phoenix> pp(p.begin(),p.begin()+n);
         const std::vector<RainbowTerms> rrt(rt.begin(),rt.begin()+n);
         const std::vector<PhoenixTerms> ppt(pt.begin(),pt.begin()+n);
-        measure("rainbow","scalar",n,[&]{return price(m,rr,paths,42,1);});
+        measure("rainbow","scalar",n,[&]{return scalar::price(m,rr,paths,42,1);});
         measure("rainbow","simd",n,[&]{return simd::price_rainbow(m,rrt,paths,42,1);});
-        measure("phoenix","scalar",n,[&]{return price(m,pp,paths,42,1);});
+        measure("phoenix","scalar",n,[&]{return scalar::price(m,pp,paths,42,1);});
         measure("phoenix","simd",n,[&]{return simd::price_phoenix(m,ppt,paths,42,1);});
     }
 }

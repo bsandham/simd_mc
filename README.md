@@ -8,7 +8,8 @@
 
 **Monte Carlo pricing for barrier options and structured products in C++23.**
 The barrier API uses stream-compacting `std::experimental::simd`. Structured
-products have a general scalar shared-path engine and a restricted SIMD path.
+pricing automatically uses SIMD for eligible two-asset sheets, with a general
+scalar shared-path engine for other supported cases.
 Header-only, no dependencies beyond a C++23 standard library and optionally OpenMP.
 
 A knock-out barrier option dies the moment its path touches the barrier — but in a
@@ -63,6 +64,8 @@ Set `CMAKE_PREFIX_PATH` to the install prefix when configuring the consumer.
 The installed target requires C++23 and propagates OpenMP when it was found and
 enabled during installation (`SIMD_MC_ENABLE_OPENMP=OFF` disables it).
 
+See the [supported products catalogue](docs/reference/products.md) for contract scope and limits.
+
 ## Structured products
 
 The structured pricing API models correlated GBM assets and prices worst-of
@@ -76,9 +79,10 @@ Phoenix notes in one local measurement. Paired standard errors quantify sampling
 uncertainty in quote differences. See [structured benchmarks](docs/explanation/structured-benchmarks.md)
 for the workload and caveats.
 
-The SIMD path (`simd::price_phoenix` / `simd::price_rainbow`) evolves one
-path per lane for two-asset sheets with a shared schedule. Other supported asset
-counts and heterogeneous schedules use the general scalar engine. Numerical checks
+`structured::price` uses SIMD for eligible two-asset Phoenix and rainbow sheets
+with a shared schedule. `structured::simd` provides the explicit SIMD entry
+points. `structured::scalar` provides the double-precision reference and
+supports other asset counts and heterogeneous schedules. Numerical checks
 include a two-asset best-of call against the Stulz formula and Phoenix cases
 against deterministic and scalar references; they do not validate every contract
 or model. See [vectorised structured pricing](docs/explanation/vectorised-structured.md)
@@ -93,11 +97,11 @@ market data integration and validation remain among the [production gaps](docs/p
 ## Why believe the numbers
 
 - **[Assembly-verified kernels.](https://bsandham.github.io/simd_mc/explanation/assembly-verification/)**
-  Vectorised `exp`, `log`, `sincos`, Philox, the SIMD step counter and both compaction
+  Vectorised `exp`, `log`, `sincos`, Philox, the SIMD step counter and the compaction
   paths are checked against generated assembly — no `call expf` survives. Every claim
   comes with the `grep` that checks it.
 - **Validated against closed form.** Vanilla against Black-Scholes, barriers against the
-  continuous-monitoring analytical price, knock-in via put-call parity, and the
+  continuous-monitoring analytical price, knock-in via knock-in/knock-out parity, and the
   Brownian-bridge correction cutting discrete-monitoring error 9.1x.
 - **Barrier batch measurement.** Eight compatible barrier quotes in one shared-path batch: 76.4 ms
   versus 694.5 ms as eight separate prices (9.1x). Details and caveats in
@@ -109,7 +113,7 @@ market data integration and validation remain among the [production gaps](docs/p
 |:--|:--:|
 | `exp()` / `log()` / `sincos()` minimax polynomials | yes |
 | Philox-2x32-10 vectorised RNG | `vpmuludq` + `vpxord` |
-| AVX-512 `VCOMPRESSPS`, table-driven AVX2 fallback | yes |
+| AVX-512 `VCOMPRESSPS`, AVX2 lane permutations and SSE2 numeric shuffles | yes |
 | SIMD step counter (`IntV`) | `vpcmpd` + masked `vpsubd` |
 | Brownian bridge as a compile-time toggle | `if constexpr`, compiles to nothing |
 | Welford variance + Chan's parallel merge | yes |

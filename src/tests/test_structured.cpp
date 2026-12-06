@@ -69,7 +69,7 @@ int main() {
         .dividend_yields = {0, 0}, .correlation = {{1, .5}, {.5, 1}}, .rate = .05};
     Rainbow r({.reference_spots = {100, 200}, .maturity = 1, .payment_time = 1.5,
                .strike = 1, .notional = 100});
-    auto deterministic = price(market, std::vector{r, r}, 1025, 77, 1);
+    auto deterministic = scalar::price(market, std::vector{r, r}, 1025, 77, 1);
     const double expected = 100 * (std::exp(.05) - 1) * std::exp(-.05 * 1.5);
     assert(std::abs(deterministic[0].mean - expected) < 1e-10);
     assert(deterministic[1].difference == 0 && deterministic[1].difference_std_error == 0);
@@ -143,5 +143,74 @@ int main() {
     try { (void)spot_delta(risk_market, vanilla, 1, .01, 2); }
     catch (const std::invalid_argument&) { bad_asset = true; }
     assert(bad_asset);
+
+    // SIMD paired bumps keep references contractual and share paths.
+    Market simd_market{.spots = {100, 200}, .volatilities = {.2, .2},
+        .dividend_yields = {0, 0}, .correlation = {{1, 1}, {1, 1}}, .rate = .05};
+    RainbowTerms simd_terms{.reference_spots = {100, 2000}, .maturity = 1,
+        .payment_time = 1, .strike = 1, .notional = 100, .best_of = true, .is_call = true};
+    auto automatic_quote = price(simd_market, std::vector{Rainbow(simd_terms)}, 1025, 19, 1).front();
+    auto vector_quote = simd::price_rainbow(simd_market, std::vector{simd_terms}, 1025, 19, 1).front();
+    assert(automatic_quote.mean == vector_quote.mean && automatic_quote.std_error == vector_quote.std_error);
+    auto typed_quote = price<Rainbow>(simd_market, std::vector{Rainbow(simd_terms)}, 1025, 19, 1).front();
+    assert(typed_quote.mean == vector_quote.mean && typed_quote.std_error == vector_quote.std_error);
+    auto large_terms = simd_terms;
+    large_terms.notional = 1e100;
+    auto large_auto = price(simd_market, std::vector{Rainbow(large_terms)}, 257, 19, 1).front();
+    auto large_scalar = scalar::price(simd_market, std::vector{Rainbow(large_terms)}, 257, 19, 1).front();
+    assert(large_auto.mean == large_scalar.mean && large_auto.std_error == large_scalar.std_error);
+    bool range_rejected = false;
+    try { (void)simd::price_rainbow(simd_market, std::vector{large_terms}, 257, 19, 1); }
+    catch (const std::invalid_argument&) { range_rejected = true; }
+    assert(range_rejected);
+    auto other_terms = simd_terms; other_terms.maturity = 2; other_terms.payment_time = 2;
+    std::vector<Rainbow> differing{Rainbow(simd_terms), Rainbow(other_terms)};
+    auto union_auto = price(simd_market, differing, 257, 19, 1);
+    auto union_scalar = scalar::price(simd_market, differing, 257, 19, 1);
+    assert(union_auto[1].difference == union_scalar[1].difference);
+    auto tiny_auto = spot_delta(simd_market, Rainbow(simd_terms), 0, 1e-10, 257, 19, 1);
+    auto tiny_scalar = scalar::spot_delta(simd_market, Rainbow(simd_terms), 0, 1e-10, 257, 19, 1);
+    assert(tiny_auto.delta == tiny_scalar.delta && tiny_auto.std_error == tiny_scalar.std_error);
+    auto invalid_market = simd_market; invalid_market.correlation[0][1] = 2;
+    bool invalid_rejected = false;
+    try { (void)price(invalid_market, std::vector{Rainbow(simd_terms)}, 257, 19, 1); }
+    catch (const std::invalid_argument&) { invalid_rejected = true; }
+    assert(invalid_rejected);
+    auto sd = simd::spot_delta(simd_market, simd_terms, 0, .01, 100000, 19, 1);
+    auto auto_delta = spot_delta(simd_market, Rainbow(simd_terms), 0, .01, 100000, 19, 1);
+    assert(auto_delta.delta == sd.delta && auto_delta.std_error == sd.std_error);
+    auto typed_delta = spot_delta<Rainbow>(simd_market, Rainbow(simd_terms), 0, .01, 100000, 19, 1);
+    assert(typed_delta.delta == sd.delta && typed_delta.std_error == sd.std_error);
+    auto sd_parallel = simd::spot_delta(simd_market, simd_terms, 0, .01, 100000, 19, 4);
+    assert(sd.std_error > 0 && std::abs(sd.delta - .636830651175619) < 5 * sd.std_error);
+    assert(sd.delta == sd_parallel.delta && sd.std_error == sd_parallel.std_error);
+    simd_market.volatilities = {0, 0};
+    auto sd_fixed = simd::spot_delta(simd_market, simd_terms, 0, .01, 1025, 19, 1);
+    assert(std::abs(sd_fixed.delta - 1) < 1e-4 && sd_fixed.std_error < 1e-10);
+    PhoenixTerms simd_phoenix{.reference_spots = {100, 200}, .observation_times = {1},
+        .payment_times = {1}, .coupon_barriers = {2}, .coupon_rates = {0},
+        .autocall_barriers = {0}, .notional = 100, .downside_barrier = 2, .memory = false};
+    auto phoenix_auto_quote = price(simd_market, std::vector{Phoenix(simd_phoenix)}, 1025, 19, 1).front();
+    auto phoenix_simd_quote = simd::price_phoenix(simd_market, std::vector{simd_phoenix}, 1025, 19, 1).front();
+    assert(phoenix_auto_quote.mean == phoenix_simd_quote.mean && phoenix_auto_quote.std_error == phoenix_simd_quote.std_error);
+    simd_market.spots[1] = 400;
+    simd_market.rate = 0;
+    auto pd = simd::spot_delta(simd_market, simd_phoenix, 0, .01, 1025);
+    assert(std::abs(pd.delta - 1) < 1e-10 && pd.std_error < 1e-10);
+    auto auto_pd = spot_delta(simd_market, Phoenix(simd_phoenix), 0, .01, 1025);
+    assert(auto_pd.delta == pd.delta && auto_pd.std_error == pd.std_error);
+    bool tiny_rejected = false;
+    try { (void)simd::spot_delta(simd_market, simd_terms, 0, 1e-10, 2); }
+    catch (const std::invalid_argument&) { tiny_rejected = true; }
+    assert(tiny_rejected);
+    auto extreme_terms = simd_terms;
+    extreme_terms.reference_spots[0] = std::numeric_limits<double>::max();
+    bool extreme_rejected = false;
+    try { (void)simd::spot_delta(simd_market, extreme_terms, 0, .5, 2); }
+    catch (const std::invalid_argument&) { extreme_rejected = true; }
+    assert(extreme_rejected);
+    simd_market.spots = {400, 100};
+    auto second_asset_delta = simd::spot_delta(simd_market, simd_phoenix, 1, .01, 1025);
+    assert(std::abs(second_asset_delta.delta - .5) < 1e-10);
 
 }

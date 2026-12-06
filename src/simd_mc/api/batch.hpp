@@ -5,6 +5,7 @@
 #include "../payoffs/european.hpp"
 #include "../rng/philox.hpp"
 #include "../core/sim_config.hpp"
+#include "../core/vector_moments.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -41,13 +42,6 @@ struct Statistics {
     double mean = 0;
     double m2 = 0;
 
-    void add(double value) {
-        ++n;
-        const double delta = value - mean;
-        mean += delta / n;
-        m2 += delta * (value - mean);
-    }
-
     [[nodiscard]] SimulationResult result(float discount,
                                           std::int64_t live_lane_steps,
                                           std::int64_t issued_lane_steps) const {
@@ -65,12 +59,48 @@ struct Statistics {
     }
 };
 
+// Each lane accumulates independent path statistics in double precision.
+struct VectorStatistics {
+    using DoubleV = stdx::fixed_size_simd<double, FloatV::size()>;
+    DoubleV mean{0.0};
+    DoubleV m2{0.0};
+    std::size_t blocks = 0;
+    std::size_t tail = 0;
+
+    void add(DoubleV value, std::size_t lanes) {
+        ++blocks;
+        tail = lanes == FloatV::size() ? 0 : lanes;
+        const DoubleV indices([](auto i) { return double(i); });
+        const auto valid = indices < DoubleV(double(lanes));
+        simd_mc::detail::update_vector_moments(value, double(blocks), valid, mean, m2);
+    }
+
+    Statistics result() const {
+        Statistics combined;
+        for (std::size_t lane = 0; lane < FloatV::size(); ++lane) {
+            const int count = static_cast<int>(blocks - (tail && lane >= tail ? 1 : 0));
+            if (!count) continue;
+            if (!combined.n) {
+                combined = {count, mean[lane], m2[lane]};
+                continue;
+            }
+            const double delta = mean[lane] - combined.mean;
+            const int total = combined.n + count;
+            combined.m2 += m2[lane] + delta * delta * combined.n * count / total;
+            combined.mean += delta * count / total;
+            combined.n = total;
+        }
+        return combined;
+    }
+};
+
 inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quotes,
                              std::span<const double> weights, SimConfig config,
                              int n_paths, uint32_t seed) {
     const bool portfolio_requested = !weights.empty();
-    std::vector<Statistics> stats(quotes.size());
-    Statistics portfolio;
+    std::vector<VectorStatistics> stats(quotes.size());
+    VectorStatistics portfolio;
+    using DoubleV = VectorStatistics::DoubleV;
     rng::Philox<FloatV> random(seed);
     model.set_timestep(config.dt());
     const FloatV initial(config.initial_spot);
@@ -115,35 +145,30 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
             active = active && valid;
         }
         live_lane_steps += stdx::reduce(block_live_counts);
-        for (int lane = 0; lane < std::min<std::int64_t>(width, n_paths - block); ++lane) {
-            const float terminal = spot[lane];
-            const float minimum = low[lane];
-            const float maximum = high[lane];
-            double portfolio_payoff = 0.0;
-            for (std::size_t q = 0; q < quotes.size(); ++q) {
-                const auto& quote = quotes[q];
-                const bool survived = quote.direction == barriers::Direction::Down
-                    ? minimum > quote.barrier : maximum < quote.barrier;
-                const float payoff = survived
-                    ? (quote.option == payoffs::OptionType::Call
-                        ? std::max(terminal - quote.strike, 0.0f)
-                        : std::max(quote.strike - terminal, 0.0f))
-                    : 0.0f;
-                stats[q].add(payoff);
-                if (portfolio_requested) portfolio_payoff += weights[q] * payoff;
-            }
-            if (portfolio_requested) portfolio.add(portfolio_payoff);
+        const auto lanes = static_cast<std::size_t>(std::min<std::int64_t>(width, n_paths - block));
+        DoubleV portfolio_payoff(0.0);
+        for (std::size_t q = 0; q < quotes.size(); ++q) {
+            const auto& quote = quotes[q];
+            const auto survived = quote.direction == barriers::Direction::Down
+                ? low > FloatV(quote.barrier) : high < FloatV(quote.barrier);
+            const FloatV intrinsic = quote.option == payoffs::OptionType::Call
+                ? spot - FloatV(quote.strike) : FloatV(quote.strike) - spot;
+            const FloatV payoff = select(survived, stdx::max(intrinsic, FloatV(0.0f)), FloatV(0.0f));
+            const DoubleV value = stdx::static_simd_cast<DoubleV>(payoff);
+            stats[q].add(value, lanes);
+            if (portfolio_requested) portfolio_payoff += DoubleV(weights[q]) * value;
         }
+        if (portfolio_requested) portfolio.add(portfolio_payoff, lanes);
     }
 
     const std::int64_t issued_lane_steps = issued_steps * width;
     BatchResult result;
     result.quotes.reserve(quotes.size());
     for (const auto& item : stats)
-        result.quotes.push_back(item.result(config.discount_factor(),
+        result.quotes.push_back(item.result().result(config.discount_factor(),
                                             live_lane_steps, issued_lane_steps));
     if (portfolio_requested)
-        result.portfolio = portfolio.result(config.discount_factor(),
+        result.portfolio = portfolio.result().result(config.discount_factor(),
                                             live_lane_steps, issued_lane_steps);
     return result;
 }

@@ -49,6 +49,7 @@ nav:
       - Add a model, barrier or payoff: how-to/add-a-model-or-payoff.md
       - Build without CMake: how-to/build-with-bazel.md
   - Reference:
+      - Supported products: reference/products.md
       - API overview: reference/api.md
       - Structured product pricing: structured_products.md
       - Phoenix lifecycle valuation: phoenix-lifecycle.md
@@ -60,8 +61,10 @@ nav:
       - Benchmark results: explanation/benchmarks.md
       - How to benchmark: explanation/benchmarking.md
       - Vectorised structured pricing: explanation/vectorised-structured.md
+      - Structured profiling: explanation/structured-profiling.md
       - Current structured comparison: explanation/current-comparison.md
       - Structured benchmarks: explanation/structured-benchmarks.md
+      - American option benchmarks: explanation/american-benchmarks.md
       - FinancePy comparison: explanation/financepy-benchmark.md
       - Production roadmap: production-roadmap.md
       - Literature: explanation/literature.md

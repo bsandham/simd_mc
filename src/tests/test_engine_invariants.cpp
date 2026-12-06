@@ -150,6 +150,38 @@ int main() {
         }
     }
 
+    if constexpr (FloatV::size() == 4) {
+        for (unsigned bits = 0; bits < 16; ++bits) {
+            LaneRegister<FloatV> lanes;
+            lanes.clear();
+            for (unsigned i = 0; i < 4; ++i) {
+                lanes.spot[i] = float(i + 10);
+                lanes.survival_weight[i] = float(i + 20);
+                lanes.steps_remaining[i] = int(i + 30);
+                lanes.path_id[i] = i + 40;
+                lanes.role[i] = i == 1 ? LaneRole::HasPartner : LaneRole::Independent;
+                lanes.needs_refill[i] = (bits & (1u << i)) == 0;
+            }
+            compaction::detail::compact_lanes(lanes, false);
+            unsigned out = 0;
+            for (unsigned i = 0; i < 4; ++i) if (bits & (1u << i)) {
+                assert(lanes.spot[out] == float(i + 10));
+                assert(lanes.survival_weight[out] == float(i + 20));
+                assert(lanes.steps_remaining[out] == int(i + 30));
+                assert(lanes.path_id[out] == i + 40);
+                assert(lanes.role[out] == LaneRole::Independent);
+                assert(lanes.alive[out] && !lanes.needs_refill[out]);
+                ++out;
+            }
+            for (; out < 4; ++out) {
+                assert(lanes.spot[out] == 0 && lanes.steps_remaining[out] == 0);
+                assert(lanes.survival_weight[out] == 1);
+                assert(lanes.role[out] == LaneRole::Dead);
+                assert(!lanes.alive[out] && lanes.needs_refill[out]);
+            }
+        }
+    }
+
     if constexpr (FloatV::size() == 8) {
         // All possible AVX2 lane masks preserve survivor order and metadata.
         for (unsigned bits = 0; bits < 256; ++bits) {

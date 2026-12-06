@@ -209,8 +209,8 @@ int main(int argc, char** argv) {
     header(paths, repeats);
     std::puts("case,engine,workers,median_ms,min_ms,ns_per_path,cycles_per_path");
 
-    const auto scalar_phoenix   = measure(paths, repeats, [&] { (void)price(m, ph, paths, 42, 1); });
-    const auto scalar_rainbow   = measure(paths, repeats, [&] { (void)price(m, rb, paths, 42, 1); });
+    const auto scalar_phoenix   = measure(paths, repeats, [&] { (void)scalar::price(m, ph, paths, 42, 1); });
+    const auto scalar_rainbow   = measure(paths, repeats, [&] { (void)scalar::price(m, rb, paths, 42, 1); });
     const auto simd1_phoenix    = measure(paths, repeats, [&] { (void)simd::price_phoenix(m, pt, paths, 42, 1); });
     const auto simd1_rainbow    = measure(paths, repeats, [&] { (void)simd::price_rainbow(m, rt, paths, 42, 1); });
     const auto simdN_phoenix    = measure(paths, repeats, [&] { (void)simd::price_phoenix(m, pt, paths, 42, workers); });
@@ -245,9 +245,9 @@ int main(int argc, char** argv) {
     ratio("phoenix8", scalar_phoenix, simdN_phoenix);
 
     // Correctness gate: a timing run must not hide a broken kernel.
-    const auto q_scalar_p = price(m, ph, paths, 42, 1);
+    const auto q_scalar_p = scalar::price(m, ph, paths, 42, 1);
     const auto q_simd_p   = simd::price_phoenix(m, pt, paths, 42, workers);
-    const auto q_scalar_r = price(m, rb, paths, 42, 1);
+    const auto q_scalar_r = scalar::price(m, rb, paths, 42, 1);
     const auto q_simd_r   = simd::price_rainbow(m, rt, paths, 42, workers);
     const bool ok = agree(q_scalar_p, q_simd_p, 5.0, "phoenix") &
                     agree(q_scalar_r, q_simd_r, 5.0, "rainbow");

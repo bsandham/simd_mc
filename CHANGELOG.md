@@ -5,8 +5,17 @@ Prose release notes. The numerical results behind each change live in
 
 ## Unreleased
 
+### Changed
+
+- Default built-in structured pricing, spot delta, and dated Phoenix valuation
+  route eligible trades through the SIMD kernels. Use `structured::scalar` for
+  the double-precision reference stream.
+- Discrete barrier batches evaluate terminal payoffs, portfolio weights, and
+  per-lane moments in SIMD. Four-lane numeric compaction uses SSE2 shuffles.
+
 ### Added
 
+- Single-asset American vanilla call and put pricing with a CRR GBM lattice.
 - General scalar shared-path GBM pricing for Phoenix notes and rainbow options, with
   paired quote-difference errors and finite-bump spot delta. Dated Phoenix
   valuation replays historical fixings and separates known unpaid cashflows.

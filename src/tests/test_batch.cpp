@@ -38,6 +38,14 @@ int main() {
     assert(batch.portfolio && batch.portfolio->price == 0.0);
     assert(batch.portfolio->std_error == 0.0);
 
+    // A weighted sum of duplicate quotes retains their full covariance.
+    const std::array doubled_weights{1.0, 1.0, 0.0, 0.0};
+    auto doubled = price_batch(models::GBM{.volatility = 0.20f}, quotes,
+                               config, doubled_weights);
+    assert(doubled.portfolio);
+    assert(std::abs(doubled.portfolio->price - 2 * doubled.quotes[0].price) < 1e-10);
+    assert(std::abs(doubled.portfolio->std_error - 2 * doubled.quotes[0].std_error) < 1e-10);
+
     const std::array all_dead{BatchQuote{.barrier = 120.0f}};
     auto dead_batch = price_batch(models::GBM{.volatility = 0.20f},
                                   all_dead, config);

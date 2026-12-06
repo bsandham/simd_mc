@@ -14,12 +14,12 @@ struct Independent {
     template <typename V, bool TrackMetadata, bool TrackWeight>
     void fill(LaneRegister<V, TrackMetadata, TrackWeight>& lanes,
               typename V::mask_type vacated) {
+        stdx::where(vacated, lanes.spot) = V(initial_spot);
+        stdx::where(float_mask_to_int(vacated), lanes.steps_remaining) = IntV(total_steps);
+        if constexpr (TrackWeight) stdx::where(vacated, lanes.survival_weight) = V(1.0f);
         for (std::size_t i = 0; i < V::size(); ++i) {
             if (!vacated[i]) continue;
-            lanes.spot[i]            = initial_spot;
-            lanes.steps_remaining[i] = total_steps;
             lanes.role[i]            = LaneRole::Independent;
-            if constexpr (TrackWeight) lanes.survival_weight[i] = 1.0f;
             if constexpr (TrackMetadata) {
                 lanes.path_id[i] = next_path_id++;
                 lanes.partner_lane[i] = -1;

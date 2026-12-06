@@ -29,4 +29,42 @@ int main() {
     auto uncertain=price_phoenix_lifecycle(t,d(2024,6,1),{{d(2024,1,1),{70}}},m,4096,42,1);
     auto parallel=price_phoenix_lifecycle(t,d(2024,6,1),{{d(2024,1,1),{70}}},m,4096,42,4);
     assert(uncertain.std_error>0 && uncertain.value==parallel.value && uncertain.std_error==parallel.std_error);
+    // Two-asset lifecycle pricing shares historical replay with scalar pricing.
+    auto two = t;
+    two.terms.reference_spots = {100, 100};
+    Market m2{.spots={55,55},.volatilities={0,0},.dividend_yields={0,0},.correlation={{1,.3},{.3,1}},.rate=.4};
+    PhoenixFixings history{{d(2024,1,1),{70,70}}};
+    auto scalar = scalar::price_phoenix_lifecycle(two,d(2024,6,1),history,m2,4096,42,1);
+    auto vector = simd::price_phoenix_lifecycle(two,d(2024,6,1),history,m2,4096,42,1);
+    assert(std::abs(scalar.value-vector.value)<1e-10);
+    assert(std::abs(vector.value - 109 * std::exp(-.4 * double((d(2026,1,5)-d(2024,6,1)).count()) / 365)) < 1e-10); // first future coupon fails, then memory is paid at maturity
+    auto known = simd::price_phoenix_lifecycle(two,d(2025,1,1),
+        {{d(2024,1,1),{70,70}},{d(2025,1,1),{100,100}}},m2,4096);
+    auto scalar_known = price_phoenix_lifecycle(two,d(2025,1,1),
+        {{d(2024,1,1),{70,70}},{d(2025,1,1),{100,100}}},m2,4096);
+    assert(known.terminated && known.value==scalar_known.value && known.known_unpaid_pv==scalar_known.known_unpaid_pv && known.std_error==0);
+    auto pending2 = simd::price_phoenix_lifecycle(two,d(2024,1,1),{{d(2024,1,1),{90,90}}},m2,4096);
+    assert(pending2.known_unpaid_pv == 2 * std::exp(-.4 * 4 / 365));
+    auto settled2 = simd::price_phoenix_lifecycle(two,d(2024,1,5),{{d(2024,1,1),{90,90}}},m2,4096);
+    assert(settled2.known_unpaid_pv == 0);
+    auto no_memory = two; no_memory.terms.memory = false;
+    auto plain = simd::price_phoenix_lifecycle(no_memory,d(2024,6,1),history,m2,4096);
+    assert(std::abs(plain.value - 104 * std::exp(-.4 * double((d(2026,1,5)-d(2024,6,1)).count()) / 365)) < 1e-10);
+    m2.spots={90,95}; m2.volatilities={.25,.3}; m2.rate=.03;
+    scalar = scalar::price_phoenix_lifecycle(two,d(2024,6,1),history,m2,100000,17,1);
+    vector = simd::price_phoenix_lifecycle(two,d(2024,6,1),history,m2,100000,17,1);
+    assert(std::abs(scalar.value-vector.value) < 5 * std::hypot(scalar.std_error,vector.std_error));
+    auto automatic = price_phoenix_lifecycle(two,d(2024,6,1),history,m2,100000,17,1);
+    assert(automatic.value == vector.value && automatic.std_error == vector.std_error);
+    auto huge = two; huge.terms.notional = 1e100;
+    auto huge_auto = price_phoenix_lifecycle(huge,d(2024,6,1),history,m2,1025,17,1);
+    auto huge_scalar = scalar::price_phoenix_lifecycle(huge,d(2024,6,1),history,m2,1025,17,1);
+    assert(huge_auto.value == huge_scalar.value && huge_auto.std_error == huge_scalar.std_error);
+    bool huge_rejected = false;
+    try { (void)simd::price_phoenix_lifecycle(huge,d(2024,6,1),history,m2,1025,17,1); }
+    catch (const std::invalid_argument&) { huge_rejected = true; }
+    assert(huge_rejected);
+    threw=false; try { simd::price_phoenix_lifecycle(two,d(2025,1,1),history,m2,1024); } catch(const std::invalid_argument&) { threw=true; } assert(threw);
+    threw=false; try { simd::price_phoenix_lifecycle(t,d(2025,1,5),{{d(2024,1,1),{70}},{d(2025,1,1),{100}}},m,1024); } catch(const std::invalid_argument&) { threw=true; } assert(threw);
+
 }

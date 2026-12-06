@@ -8,10 +8,10 @@ SIMD Monte Carlo that path keeps occupying its lane while doing no work — the
 register each step and refills the vacated lanes with fresh paths, so lane
 utilisation stays above 90% instead of decaying to 25–45%.
 
-The general structured engine prices correlated GBM Phoenix notes and rainbow
-options on scalar shared paths and reports quote errors and paired uncertainty
-in differences. A separate SIMD path evolves one path per lane for two-asset
-sheets with a shared schedule. Its numerical checks cover specific rainbow and
+The structured engine prices correlated GBM Phoenix notes and rainbow options
+on shared paths and reports quote errors and paired uncertainty in differences.
+It uses SIMD for eligible two-asset sheets with a shared schedule and the
+general scalar engine for other supported cases. Numerical checks cover specific rainbow and
 Phoenix cases, not every contract or model. See [vectorised structured
 pricing](explanation/vectorised-structured.md) and the [current
 comparison](explanation/current-comparison.md) for scope, measurements and caveats.
@@ -42,6 +42,8 @@ auto result = simd_mc::price(
 | reproduce the numbers in this repo | [Run the benchmarks](how-to/run-the-benchmarks.md) |
 | add Heston, a new payoff, a new refill rule | [Add a model, barrier or payoff](how-to/add-a-model-or-payoff.md) |
 | price structured products or calculate spot delta | [Structured product pricing](structured_products.md) |
+| check supported contracts and their limits | [Supported products](reference/products.md) |
+| price an American vanilla option | [API overview](reference/api.md#latticeprice_american) |
 | value a seasoned Phoenix | [Phoenix lifecycle valuation](phoenix-lifecycle.md) |
 | assess deployment gaps | [Production roadmap](production-roadmap.md) |
 | compare structured-product measurements | [Structured benchmarks](explanation/structured-benchmarks.md), [FinancePy comparison](explanation/financepy-benchmark.md) |
@@ -61,7 +63,7 @@ Everything here is reproducible from this repository; nothing is a vendor claim.
   with the `grep` commands in the docs. No `call expf` survives.
 - **Numerics validated against closed form.** Vanilla prices against
   Black-Scholes, barrier prices against the continuous-monitoring analytical
-  formula, knock-in via put-call parity, and Brownian-bridge correction cutting
+  formula, knock-in via knock-in/knock-out parity, and Brownian-bridge correction cutting
   the discrete-monitoring error by 9.1x.
 - **Barrier shared-path batching.** Eight compatible quotes priced in one SIMD batch
   take 76.4 ms instead of 694.5 ms as eight separate prices (9.1x).

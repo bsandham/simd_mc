@@ -32,6 +32,7 @@ cc_binary(
     copts = ["-UNDEBUG"],
     deps = [":simd_mc"],
 ) for name in [
+    "american",
     "analytic",
     "barrier",
     "batch",

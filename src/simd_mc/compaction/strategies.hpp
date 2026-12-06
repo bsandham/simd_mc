@@ -8,13 +8,73 @@
 #include "../core/simd_compat.hpp"
 #include <bit>
 
-#if defined(__AVX2__) || defined(__AVX512F__)
+#if defined(__SSE2__)
 #include <immintrin.h>
 #endif
 
 namespace simd_mc::compaction {
 
 namespace detail {
+
+#ifdef __SSE2__
+// SSE2 shuffle immediates are selected from the sixteen live-lane masks.
+inline __m128 compact_shuffle_sse2(__m128 value, unsigned bits) {
+    switch (bits) {
+    case 0: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 0, 0));
+    case 1: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 0, 0));
+    case 2: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 0, 1));
+    case 3: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 1, 0));
+    case 4: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 0, 2));
+    case 5: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 2, 0));
+    case 6: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 2, 1));
+    case 7: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 2, 1, 0));
+    case 8: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 0, 3));
+    case 9: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 3, 0));
+    case 10: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 3, 1));
+    case 11: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 3, 1, 0));
+    case 12: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 0, 3, 2));
+    case 13: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 3, 2, 0));
+    case 14: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(0, 3, 2, 1));
+    case 15: return _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 2, 1, 0));
+    }
+    return value;
+}
+
+template <typename V, bool TrackMetadata, bool TrackWeight>
+void compact_lanes_sse2(LaneRegister<V, TrackMetadata, TrackWeight>& lanes) {
+    const unsigned bits = static_cast<unsigned>(_mm_movemask_ps(
+        __builtin_bit_cast(__m128, !lanes.needs_refill)));
+    const unsigned count = std::popcount(bits);
+    lanes.spot = __builtin_bit_cast(V, compact_shuffle_sse2(__builtin_bit_cast(__m128, lanes.spot), bits));
+    if constexpr (TrackWeight)
+        lanes.survival_weight = __builtin_bit_cast(V, compact_shuffle_sse2(__builtin_bit_cast(__m128, lanes.survival_weight), bits));
+    lanes.steps_remaining = __builtin_bit_cast(decltype(lanes.steps_remaining),
+        compact_shuffle_sse2(__builtin_bit_cast(__m128, lanes.steps_remaining), bits));
+    V positions([](auto i) { return float(i); });
+    lanes.alive = positions < V(float(count));
+    lanes.needs_refill = !lanes.alive;
+    // The portable four-lane implementation always clears vacated lanes.
+    stdx::where(lanes.needs_refill, lanes.spot) = V(0.0f);
+    if constexpr (TrackWeight) stdx::where(lanes.needs_refill, lanes.survival_weight) = V(1.0f);
+    stdx::where(float_mask_to_int(lanes.needs_refill), lanes.steps_remaining) = IntV(0);
+    std::array<LaneRole, 4> roles{};
+    std::array<uint64_t, 4> ids{};
+    unsigned write = 0;
+    for (unsigned read = 0; read < 4; ++read) {
+        if (bits & (1u << read)) {
+            roles[write] = lanes.role[read] == LaneRole::HasPartner ? LaneRole::Independent : lanes.role[read];
+            if constexpr (TrackMetadata) ids[write] = lanes.path_id[read];
+            ++write;
+        }
+    }
+    for (unsigned i = count; i < 4; ++i) roles[i] = LaneRole::Dead;
+    lanes.role = roles;
+    if constexpr (TrackMetadata) {
+        lanes.path_id = ids;
+        lanes.partner_lane.fill(-1);
+    }
+}
+#endif
 
 #ifdef __AVX2__
 struct alignas(32) Permutation { std::array<int32_t, 8> lane{}; };
@@ -216,7 +276,12 @@ void compact_lanes(LaneRegister<V, TrackMetadata, TrackWeight>& lanes,
     if constexpr (V::size() == 8) compact_lanes_avx2(lanes, clear_tail);
     else compact_lanes_portable(lanes);
 #else
+#if defined(__SSE2__)
+    if constexpr (V::size() == 4) compact_lanes_sse2(lanes);
+    else compact_lanes_portable(lanes);
+#else
     compact_lanes_portable(lanes);
+#endif
 #endif
 }
 

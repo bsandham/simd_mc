@@ -36,8 +36,8 @@ int main(int argc, char** argv) {
         std::vector<QuoteResult> result;
         for(int iteration=-1;iteration<repeats;++iteration) {
             auto start=Clock::now();
-            if(shared) result=price(m,p,paths,42,1);
-            else { result.clear(); for(const auto& item:p) result.push_back(price(m,std::vector<P>{item},paths,42,1)[0]); }
+            if(shared) result=scalar::price(m,p,paths,42,1);
+            else { result.clear(); for(const auto& item:p) result.push_back(scalar::price(m,std::vector<P>{item},paths,42,1)[0]); }
             auto stop=Clock::now();
             if(iteration>=0) durations.push_back(std::chrono::duration<double,std::milli>(stop-start).count());
         }

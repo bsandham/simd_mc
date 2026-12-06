@@ -2,7 +2,7 @@
 /// simd_mc/rng/philox.hpp
 /// vectorised Philox-2x32-10 RNG with cached Box-Muller
 ///
-/// wlanes are hashed in parallel using stdx::simd<uint32_t>
+/// Lanes are hashed in parallel using stdx::simd<uint32_t>.
 /// Philox Feistel rounds compile to vpmuludq + vpxord + vpaddd
 
 #include "../core/simd_compat.hpp"
@@ -25,7 +25,7 @@ namespace detail {
 /// library exists to argue against.
 ///   AVX-512 (16 lanes): vpmuludq + vpsrlq + mask blend
 ///   AVX2    ( 8 lanes): vpmuludq + vpsrlq + vpblendd
-///   SSE2    ( 4 lanes): vpmuludq + vpsrlq + vpblendd
+///   SSE2    ( 4 lanes): pmuludq + psrlq + unpack and shuffle
 template <typename UIntV>
 inline void mulhilo(UIntV a, uint32_t b, UIntV& out_hi, UIntV& out_lo) {
     // Only the even 32-bit elements are multiplied, so the odd lanes are shifted
@@ -127,8 +127,7 @@ struct Philox {
 
     explicit Philox(uint32_t seed = 42) : seed_(seed) {}
 
-    /// constructs W counters (base + lane offset), hashes all W in parallel via vectorised Philox, converts to float
-    /// one scalar loop in u32> float conversion (stdx lacks unsigned > float cast; this is one concession we make)
+    /// Constructs W counters, hashes them with vectorised Philox and converts them to float.
     [[nodiscard]] V next_uniform() {
         U32V offsets([](auto i) { return uint32_t(i); });
         U32V base{uint32_t(counter_)};
@@ -155,7 +154,7 @@ struct Philox {
         V radius = simd_sqrt(V(-2.0f) * simd_log(u1));   // vsqrtps(vmulps(simd_log))
         V angle  = V(two_pi) * u2;                         // vmulps
 
-        auto [sin_val, cos_val] = simd_sincos(angle);      // scalar fallback (cached)
+        auto [sin_val, cos_val] = simd_sincos(angle);
 
         cached_normal_ = radius * sin_val;
         has_cached_ = true;
