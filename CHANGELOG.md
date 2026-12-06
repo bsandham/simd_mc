@@ -15,6 +15,11 @@ Prose release notes. The numerical results behind each change live in
 
 ### Added
 
+- Opt-in `price_batch_compact` reuses SIMD lanes once all discrete barrier
+  quotes on a shared path have knocked out. It preserves covariance-aware
+  weighted portfolios and reports batch-level work counters; its random stream
+  differs from `price_batch`.
+
 - Discrete zero-rebate double knock-outs and `price_knock_in` parity pricing for
   GBM European calls and puts using single or discrete double knock-outs.
 - Opt-in `structured::simd::price_phoenix_compact` packs surviving paths between

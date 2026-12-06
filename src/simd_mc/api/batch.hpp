@@ -6,6 +6,7 @@
 #include "../rng/philox.hpp"
 #include "../core/sim_config.hpp"
 #include "../core/vector_moments.hpp"
+#include "batch_compaction.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -94,6 +95,144 @@ struct VectorStatistics {
     }
 };
 
+// Unlike fixed blocks, completion masks can differ on every iteration.
+struct CompactStatistics {
+    using DoubleV = VectorStatistics::DoubleV;
+    DoubleV mean{0.0}, m2{0.0};
+    void add(DoubleV value, typename DoubleV::mask_type mask, DoubleV inverse_count) {
+        const DoubleV delta = value - mean;
+        const DoubleV next = mean + delta * inverse_count;
+        stdx::where(mask, m2) = m2 + delta * (value - next);
+        stdx::where(mask, mean) = next;
+    }
+    Statistics result(DoubleV count, int total_paths) const {
+        Statistics combined;
+        for (std::size_t i = 0; i < FloatV::size(); ++i) {
+            const int n = static_cast<int>(count[i]);
+            if (!n) continue;
+            if (!combined.n) { combined = {n, mean[i], m2[i]}; continue; }
+            const double delta = mean[i] - combined.mean;
+            const int total = combined.n + n;
+            combined.m2 += m2[i] + delta * delta * combined.n * n / total;
+            combined.mean += delta * n / total;
+            combined.n = total;
+        }
+        const int zeros = total_paths - combined.n;
+        if (zeros && combined.n) {
+            combined.m2 += combined.mean * combined.mean * combined.n * zeros / total_paths;
+            combined.mean *= double(combined.n) / total_paths;
+        }
+        combined.n = total_paths;
+        return combined;
+    }
+};
+
+inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuote> quotes,
+                                     std::span<const double> weights, SimConfig config,
+                                     int n_paths, uint32_t seed) {
+    using DoubleV = CompactStatistics::DoubleV;
+    using Register = LaneRegister<FloatV, false, false>;
+    std::vector<CompactStatistics> stats(quotes.size());
+    CompactStatistics portfolio;
+    DoubleV counts(0.0);
+    rng::Philox<FloatV> random(seed);
+    model.set_timestep(config.dt());
+    const FloatV initial(config.initial_spot);
+    bool has_down = false, has_up = false;
+    float down = std::numeric_limits<float>::infinity();
+    float up = -std::numeric_limits<float>::infinity();
+    for (const auto& q : quotes) {
+        if (q.direction == barriers::Direction::Down) { has_down = true; down = std::min(down, q.barrier); }
+        else { has_up = true; up = std::max(up, q.barrier); }
+    }
+    const int threshold = std::clamp(config.compaction_threshold > 0
+        ? config.compaction_threshold : (config.n_steps >= 128 ? 1 : 2),
+        1, static_cast<int>(FloatV::size()));
+    if ((!has_down || config.initial_spot <= down) &&
+        (!has_up || config.initial_spot >= up)) {
+        BatchResult result;
+        result.quotes.resize(quotes.size());
+        for (auto& quote : result.quotes)
+            quote = Statistics{n_paths, 0.0, 0.0}.result(config.discount_factor(), 0, 0);
+        if (!weights.empty()) result.portfolio = Statistics{n_paths, 0.0, 0.0}.result(config.discount_factor(), 0, 0);
+        return result;
+    }
+    Register lanes; lanes.clear();
+    lanes.needs_refill = FloatV::mask_type(true);
+    FloatV low(0.0f), high(0.0f);
+    int started = 0;
+    std::int64_t live_steps = 0, issued_steps = 0;
+    while (started < n_paths || any_of(!lanes.needs_refill)) {
+        const int available = popcount(lanes.needs_refill);
+        if (available && started < n_paths) {
+            auto refill = lanes.needs_refill;
+            const int admitted = std::min(available, n_paths - started);
+            if (admitted < available) {
+                int remaining = admitted;
+                for (std::size_t i = 0; i < FloatV::size(); ++i) {
+                    if (refill[i]) { refill[i] = remaining > 0; if (remaining) --remaining; }
+                }
+            }
+            started += admitted;
+            stdx::where(refill, lanes.spot) = initial;
+            stdx::where(refill, low) = initial;
+            stdx::where(refill, high) = initial;
+            stdx::where(float_mask_to_int(refill), lanes.steps_remaining) = IntV(config.n_steps);
+            lanes.needs_refill = lanes.needs_refill && !refill;
+        }
+        const auto alive = !lanes.needs_refill;
+        auto completed = FloatV::mask_type(false);
+        if (any_of(alive)) {
+            live_steps += popcount(alive);
+            issued_steps += FloatV::size();
+            lanes.spot = model.evolve(lanes.spot, random.next_normal(), config.dt());
+            if (has_down) low = stdx::min(low, lanes.spot);
+            if (has_up) high = stdx::max(high, lanes.spot);
+            stdx::where(float_mask_to_int(alive), lanes.steps_remaining) -= IntV(1);
+            auto still_alive = FloatV::mask_type(false);
+            if (has_down) still_alive = low > FloatV(down);
+            if (has_up) still_alive = still_alive || (high < FloatV(up));
+            completed = completed || (alive && (!still_alive || int_mask_to_float(lanes.steps_remaining == IntV(0))));
+        }
+        if (any_of(completed)) {
+            const auto maturity = completed && int_mask_to_float(lanes.steps_remaining == IntV(0));
+            if (any_of(maturity)) {
+                FloatV mask_values(0.0f);
+                stdx::where(maturity, mask_values) = FloatV(1.0f);
+                const auto mask = stdx::static_simd_cast<DoubleV>(mask_values) != DoubleV(0.0);
+                stdx::where(mask, counts) += DoubleV(1.0);
+                const DoubleV inverse_count = DoubleV(1.0) / stdx::max(counts, DoubleV(1.0));
+                DoubleV portfolio_value(0.0);
+                for (std::size_t q = 0; q < quotes.size(); ++q) {
+                    const auto& quote = quotes[q];
+                    const auto survived = quote.direction == barriers::Direction::Down
+                        ? low > FloatV(quote.barrier) : high < FloatV(quote.barrier);
+                    const FloatV intrinsic = quote.option == payoffs::OptionType::Call
+                        ? lanes.spot - FloatV(quote.strike) : FloatV(quote.strike) - lanes.spot;
+                    const FloatV payoff = select(survived, stdx::max(intrinsic, FloatV(0.0f)), FloatV(0.0f));
+                    const DoubleV value = stdx::static_simd_cast<DoubleV>(payoff);
+                    stats[q].add(value, mask, inverse_count);
+                    if (!weights.empty()) portfolio_value += DoubleV(weights[q]) * value;
+                }
+                if (!weights.empty()) portfolio.add(portfolio_value, mask, inverse_count);
+            }
+            lanes.needs_refill = lanes.needs_refill || completed;
+            const int vacant = popcount(lanes.needs_refill);
+            if (started < n_paths && vacant >= threshold && vacant < int(FloatV::size())) {
+                compact_state(!lanes.needs_refill, lanes.spot, low, high, lanes.steps_remaining);
+                const FloatV positions([](auto i) { return float(i); });
+                lanes.needs_refill = positions >= FloatV(float(FloatV::size() - vacant));
+            }
+        }
+    }
+    BatchResult result;
+    result.quotes.reserve(quotes.size());
+    for (const auto& item : stats)
+        result.quotes.push_back(item.result(counts, n_paths).result(config.discount_factor(), live_steps, issued_steps));
+    if (!weights.empty()) result.portfolio = portfolio.result(counts, n_paths).result(config.discount_factor(), live_steps, issued_steps);
+    return result;
+}
+
 inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quotes,
                              std::span<const double> weights, SimConfig config,
                              int n_paths, uint32_t seed) {
@@ -178,9 +317,21 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
 /// Evaluate compatible discrete barrier calls/puts on shared SIMD paths.
 /// Optional portfolio weights produce a pathwise portfolio standard error,
 /// which includes covariance from using common random paths.
-inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> quotes,
-                               SimConfig config, std::span<const double> weights = {}) {
+namespace batch_detail {
+inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuote> quotes,
+                                    SimConfig config, std::span<const double> weights, bool compact) {
     config.validate();
+#if defined(__AVX512F__)
+    constexpr bool supported = FloatV::size() == 4 || FloatV::size() == 8 || FloatV::size() == 16;
+#elif defined(__AVX2__)
+    constexpr bool supported = FloatV::size() == 4 || FloatV::size() == 8;
+#elif defined(__SSE2__)
+    constexpr bool supported = FloatV::size() == 4;
+#else
+    constexpr bool supported = false;
+#endif
+    if (compact && !supported)
+        throw std::runtime_error("compact batch requires SSE2, AVX2, or AVX512 SIMD");
     if (!weights.empty() && weights.size() != quotes.size())
         throw std::invalid_argument("portfolio weights must match quote count");
     BatchResult empty;
@@ -203,7 +354,7 @@ inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> qu
 #pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
 #endif
     for (int chunk = 0; chunk < chunks; ++chunk) {
-        partial[chunk] = batch_detail::run_chunk(model, quotes, weights, config,
+        partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk)(model, quotes, weights, config,
             base + (chunk < remainder),
             static_cast<uint32_t>(42u + static_cast<uint32_t>(chunk) * 1000003u));
     }
@@ -218,6 +369,18 @@ inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> qu
                 ? welford_merge(*merged.portfolio, *p.portfolio) : *p.portfolio;
     }
     return merged;
+}
+
+} // namespace batch_detail
+
+inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> quotes,
+                               SimConfig config, std::span<const double> weights = {}) {
+    return batch_detail::price_batch_impl(model, quotes, config, weights, false);
+}
+
+inline BatchResult price_batch_compact(models::GBM model, std::span<const BatchQuote> quotes,
+                                       SimConfig config, std::span<const double> weights = {}) {
+    return batch_detail::price_batch_impl(model, quotes, config, weights, true);
 }
 
 } // namespace simd_mc
