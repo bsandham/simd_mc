@@ -38,6 +38,7 @@ cc_binary(
     "batch",
     "conditional",
     "engine_invariants",
+    "knock_in",
     "vanilla",
     "structured",
     "structured_simd",
