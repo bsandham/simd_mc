@@ -64,6 +64,9 @@ add_test(NAME vanilla_convergence COMMAND test_vanilla)
 add_executable(test_barrier src/tests/test_barrier.cpp )
 target_link_libraries(test_barrier PRIVATE simd_mc)
 add_test(NAME barrier_convergence COMMAND test_barrier)
+add_executable(test_knock_in src/tests/test_knock_in.cpp)
+target_link_libraries(test_knock_in PRIVATE simd_mc)
+add_test(NAME knock_in_parity COMMAND test_knock_in)
 add_executable(test_engine_invariants src/tests/test_engine_invariants.cpp)
 target_link_libraries(test_engine_invariants PRIVATE simd_mc)
 add_test(NAME engine_invariants COMMAND test_engine_invariants)
@@ -112,10 +115,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
     target_include_directories(test_american_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(test_american_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME american_lattice_sse2 COMMAND test_american_sse2)
+    add_executable(test_structured_simd_sse2 src/tests/test_structured_simd.cpp)
+    target_include_directories(test_structured_simd_sse2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(test_structured_simd_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
+    add_test(NAME structured_simd_sse2 COMMAND test_structured_simd_sse2)
 endif()
 
 # These tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
-foreach(test_target test_american test_vanilla test_barrier test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_philox)
+foreach(test_target test_american test_vanilla test_barrier test_knock_in test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_philox)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 
@@ -130,6 +137,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_american.cpp"
         -o "${CMAKE_CURRENT_BINARY_DIR}/american_avx512_compile.o")
+    add_test(NAME structured_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
+        -std=c++23 -O3 -march=skylake-avx512 -ffast-math -c
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_structured_simd.cpp"
+        -o "${CMAKE_CURRENT_BINARY_DIR}/structured_avx512_compile.o")
     add_test(NAME avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -c
         -I "${CMAKE_CURRENT_SOURCE_DIR}/src"

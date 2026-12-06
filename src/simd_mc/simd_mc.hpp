@@ -41,6 +41,7 @@
 // convenience API
 #include "api/builder.hpp"
 #include "api/batch.hpp"
+#include "api/knock_in.hpp"
 
 // structured products
 #include "structured/products.hpp"
