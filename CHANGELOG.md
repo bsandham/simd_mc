@@ -15,6 +15,12 @@ Prose release notes. The numerical results behind each change live in
 
 ### Added
 
+- Discrete zero-rebate double knock-outs and `price_knock_in` parity pricing for
+  GBM European calls and puts using single or discrete double knock-outs.
+- Opt-in `structured::simd::price_phoenix_compact` packs surviving paths between
+  observations, removing each path once all of its quotes terminate, for eligible
+  two-asset shared-schedule sheets. It uses a separate random stream; the standard route remains available.
+
 - Single-asset American vanilla call and put pricing with a CRR GBM lattice.
 - General scalar shared-path GBM pricing for Phoenix notes and rainbow options, with
   paired quote-difference errors and finite-bump spot delta. Dated Phoenix
