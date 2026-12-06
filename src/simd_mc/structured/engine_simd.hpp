@@ -28,6 +28,7 @@
 #include "../core/simd_compat.hpp"
 #include "../core/vector_moments.hpp"
 #include "../rng/philox.hpp"
+#include "../compaction/strategies.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
@@ -202,6 +203,107 @@ inline void accumulate(const std::vector<FloatV>& pv, std::size_t lanes,
     }
 }
 
+// Shared Phoenix cashflow rules, used by fixed blocks and compacted paths.
+inline bool phoenix_cashflow(FloatV worst, MaskV coupon_met, MaskV call_met,
+        MaskV downside_met, bool memory, bool has_call, bool maturity,
+        float notional, float rate, float discount_factor, MaskV valid,
+        FloatV& pv, FloatV& accrued, MaskV& done) {
+    bool invalid = false;
+    const MaskV active = !done;
+    const MaskV pay_mask = active && coupon_met;
+    if (memory) accrued += select(active, FloatV(rate), FloatV(0));
+    if (invalid_finite(accrued, valid)) invalid = true;
+    const FloatV paid = memory ? accrued : FloatV(rate);
+    if (invalid_range(DoubleV(notional) * widen(paid), widen_mask(valid && pay_mask))) invalid = true;
+    const FloatV coupon = select(pay_mask, FloatV(notional) * paid, FloatV(0));
+    if (memory) accrued = select(pay_mask, FloatV(0), accrued);
+    const MaskV call = active && MaskV(has_call) && call_met;
+    const FloatV principal = select(call, FloatV(notional),
+        select(active && MaskV(maturity), FloatV(notional) *
+            select(!downside_met, worst, FloatV(1)), FloatV(0)));
+    const DoubleV flow = widen(coupon) + widen(principal);
+    if (invalid_range(flow, widen_mask(valid)) ||
+        invalid_range(flow * DoubleV(discount_factor), widen_mask(valid))) invalid = true;
+    pv += (coupon + principal) * FloatV(discount_factor);
+    done = done || call || MaskV(maturity);
+    return !invalid;
+}
+
+// Stable lane permutation, shared by every numeric sidecar of a path.
+struct SurvivorPack {
+    unsigned bits = 0;
+    std::size_t count = 0;
+#if defined(__AVX2__)
+    __m256i indexes{};
+#endif
+    template<class V>
+    static unsigned mask_bits(V value) {
+#if defined(__AVX512F__)
+        if constexpr (V::size() == 16)
+            return static_cast<unsigned>(_mm512_cmp_ps_mask(__builtin_bit_cast(__m512, value), _mm512_setzero_ps(), _CMP_LT_OQ));
+        else
+#endif
+#if defined(__AVX2__)
+        if constexpr (V::size() == 8)
+            return static_cast<unsigned>(_mm256_movemask_ps(__builtin_bit_cast(__m256, value)));
+        else
+#endif
+#if defined(__SSE2__)
+        if constexpr (V::size() == 4)
+            return static_cast<unsigned>(_mm_movemask_ps(__builtin_bit_cast(__m128, value)));
+        else
+#endif
+        { static_assert(V::size() == 0, "unsupported SIMD width or ISA"); }
+    }
+    explicit SurvivorPack(MaskV live) {
+        bits = mask_bits(select(live, FloatV(-1), FloatV(0)));
+        count = std::popcount(bits);
+#if defined(__AVX2__)
+        if constexpr (W == 8)
+            indexes = _mm256_load_si256(reinterpret_cast<const __m256i*>(compaction::detail::permutation(bits).lane.data()));
+#endif
+    }
+    template<class V>
+    void store(V value, float* destination) const {
+        if (!count) return;
+        if (count == W) { value.copy_to(destination, stdx::element_aligned); return; }
+#if defined(__AVX512F__)
+        if constexpr (V::size() == 16) {
+            _mm512_mask_compressstoreu_ps(destination, static_cast<__mmask16>(bits), __builtin_bit_cast(__m512, value));
+        } else
+#endif
+#if defined(__AVX2__)
+        if constexpr (V::size() == 8) {
+            _mm256_storeu_ps(destination, _mm256_permutevar8x32_ps(__builtin_bit_cast(__m256, value), indexes));
+        } else
+#endif
+#if defined(__SSE2__)
+        if constexpr (V::size() == 4) {
+            _mm_storeu_ps(destination, compaction::detail::compact_shuffle_sse2(__builtin_bit_cast(__m128, value), bits));
+        } else
+#endif
+        { static_assert(V::size() == 0, "unsupported SIMD width or ISA"); }
+    }
+};
+
+struct CompletedMoments {
+    DoubleV mean{0.0}, m2{0.0};
+    void add(DoubleV x, typename DoubleV::mask_type valid, DoubleV reciprocal) {
+        const DoubleV delta = x - mean;
+        stdx::where(valid, mean) += delta * reciprocal;
+        stdx::where(valid, m2) += delta * (x - mean);
+    }
+    void merge_into(Moments& target, DoubleV count) const {
+        const double total = stdx::reduce(count);
+        if (total == 0) return;
+        const double anchor = mean[0];
+        const double offset = stdx::reduce(count * (mean - DoubleV(anchor))) / total;
+        const DoubleV delta = (mean - DoubleV(anchor)) - DoubleV(offset);
+        const double sum_m2 = stdx::reduce(m2 + count * delta * delta);
+        target.merge(Moments{static_cast<std::size_t>(total), static_cast<long double>(anchor) + offset, static_cast<long double>(sum_m2)});
+    }
+};
+
 } // namespace detail_simd
 
 // ---------------------------------------------------------------------------
@@ -343,38 +445,12 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
                             : worst >= FloatV(rounded);
                     };
 
-                    // A terminated lane must never observe again: gate coupon,
-                    // autocall and the maturity principal on !done, exactly as
-                    // the scalar engine stops calling observe() on termination.
-                    MaskV active = !done[q];
-                    MaskV pay_mask = active && meets(&FixedObservation::coupon, coupon_barrier[q][k]);
-
-                    if (memory[q])
-                        accrued[q] = accrued[q] + select(active, FloatV(coupon_rate[q][k]), FloatV(0.0f));
-                    if (detail_simd::invalid_finite(accrued[q], valid)) invalid[g] = 1;
-                    FloatV paid_rate = memory[q] ? accrued[q] : FloatV(coupon_rate[q][k]);
-                    if (detail_simd::invalid_range(detail_simd::DoubleV(notional[q]) * detail_simd::widen(paid_rate),
-                                                   detail_simd::widen_mask(valid && pay_mask))) invalid[g] = 1;
-                    FloatV coupon = select(pay_mask, FloatV(notional[q]) * paid_rate, FloatV(0.0f));
-                    if (memory[q]) accrued[q] = select(pay_mask, FloatV(0.0f), accrued[q]);
-
-                    MaskV call(false);
-                    if (has_autocall[q][k])
-                        call = active && meets(&FixedObservation::call, autocall[q][k]);
-                    const bool maturity = (k + 1 == S);
-
-                    FloatV principal = select(
-                        call, FloatV(notional[q]),
-                        select(active && MaskV(maturity),
-                               FloatV(notional[q]) *
-                                   select(!meets(&FixedObservation::downside, downside[q]), worst, FloatV(1.0f)),
-                               FloatV(0.0f)));
-
-                    const auto flow = detail_simd::widen(coupon) + detail_simd::widen(principal);
-                    if (detail_simd::invalid_range(flow, detail_simd::widen_mask(valid)) ||
-                        detail_simd::invalid_range(flow * detail_simd::DoubleV(df_obs[k]), detail_simd::widen_mask(valid))) invalid[g] = 1;
-                    pv[q] = pv[q] + (coupon + principal) * FloatV(df_obs[k]);
-                    done[q] = done[q] || call || MaskV(maturity);
+                    if (!detail_simd::phoenix_cashflow(worst,
+                            meets(&FixedObservation::coupon, coupon_barrier[q][k]),
+                            meets(&FixedObservation::call, autocall[q][k]),
+                            meets(&FixedObservation::downside, downside[q]), memory[q],
+                            has_autocall[q][k], k + 1 == S, notional[q], coupon_rate[q][k],
+                            df_obs[k], valid, pv[q], accrued[q], done[q])) invalid[g] = 1;
                 }
             }
 
@@ -398,6 +474,138 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
         if (errors[g]) std::rethrow_exception(errors[g]);
         if (invalid[g]) throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
     }
+    auto result = detail_simd::reduce_groups(gv, gd, Q);
+    for (const auto& q : result)
+        if (!detail::engine_finite(q.mean) || !detail::engine_finite(q.std_error) ||
+            !detail::engine_finite(q.difference) || !detail::engine_finite(q.difference_std_error))
+            throw std::overflow_error("quote statistics overflow");
+    return result;
+}
+
+// Opt-in observation-by-observation compaction. All surviving paths in a
+// block share an observation date and the same random path across quotes.
+inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
+        std::vector<PhoenixTerms> terms, std::size_t paths,
+        std::uint64_t seed = 42, int workers = 0) {
+    if (terms.empty()) throw std::invalid_argument("no products");
+    if (paths < 2) throw std::invalid_argument("at least two paths required");
+    if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
+    if (market.spots.size() != 2) throw std::invalid_argument("simd prototype requires two assets");
+    for (const auto& t : terms) {
+        (void)Phoenix(t);
+        if (t.reference_spots.size() != 2) throw std::invalid_argument("simd prototype requires two references");
+        if (t.observation_times != terms[0].observation_times || t.payment_times != terms[0].payment_times)
+            throw std::invalid_argument("simd prototype requires a shared schedule");
+    }
+    const auto L = detail::factor(market);
+    if (market.volatilities[0] == 0 || market.volatilities[1] == 0)
+        throw std::invalid_argument("compact Phoenix requires two positive volatilities");
+    const float l00 = detail_simd::f(L[0][0]), l10 = detail_simd::f(L[1][0]), l11 = detail_simd::f(L[1][1]);
+    const float spot0 = detail_simd::f(market.spots[0]), spot1 = detail_simd::f(market.spots[1]);
+    const std::size_t S = terms[0].observation_times.size(), Q = terms.size();
+    std::vector<float> drift0(S), drift1(S), diff0(S), diff1(S), df(S);
+    double prev = 0;
+    for (std::size_t k = 0; k < S; ++k) {
+        const double dt = terms[0].observation_times[k] - prev;
+        const double v0 = market.volatilities[0], v1 = market.volatilities[1];
+        drift0[k] = detail_simd::f((market.rate - market.dividend_yields[0] - .5*v0*v0)*dt);
+        drift1[k] = detail_simd::f((market.rate - market.dividend_yields[1] - .5*v1*v1)*dt);
+        diff0[k] = detail_simd::f(v0*std::sqrt(dt));
+        diff1[k] = detail_simd::f(v1*std::sqrt(dt));
+        df[k] = detail_simd::discount(-market.rate * terms[0].payment_times[k]);
+        prev = terms[0].observation_times[k];
+    }
+    struct QuoteData { float ref0, ref1, notional, downside; std::vector<float> cb, cr, ac; };
+    std::vector<QuoteData> data(Q);
+    for (std::size_t q = 0; q < Q; ++q) {
+        auto& d = data[q]; const auto& t = terms[q];
+        d.ref0 = detail_simd::f(1/t.reference_spots[0]); d.ref1 = detail_simd::f(1/t.reference_spots[1]);
+        d.notional = detail_simd::f(t.notional); d.downside = detail_simd::f(t.downside_barrier);
+        for (std::size_t k = 0; k < S; ++k) {
+            d.cb.push_back(detail_simd::f(t.coupon_barriers[k]));
+            d.cr.push_back(detail_simd::f(t.coupon_rates[k]));
+            d.ac.push_back(detail_simd::f(t.autocall_barriers[k]));
+        }
+    }
+    const std::size_t groups = detail_simd::group_count(paths);
+    const int threads = detail_simd::thread_count(workers, groups);
+    std::vector<std::vector<detail_simd::Moments>> gv(groups), gd(groups);
+    std::vector<std::exception_ptr> errors(groups);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+    for (std::size_t g = 0; g < groups; ++g) try {
+        gv[g].resize(Q); gd[g].resize(Q);
+        const std::size_t first = g * detail_simd::group_paths;
+        std::size_t n = std::min(paths - first, detail_simd::group_paths);
+        // Rows are spot0, spot1, and pv/accrual/done for each quote. Two
+        // buffers allow the exact same survivor permutation for every row.
+        const std::size_t rows = 2 + 3*Q, capacity = detail_simd::group_paths + W;
+        std::vector<std::vector<float>> a(rows, std::vector<float>(capacity)), b = a;
+        std::fill_n(a[0].begin(), n, spot0); std::fill_n(a[1].begin(), n, spot1);
+        auto rng = detail_simd::block_rng(seed, g);
+        std::vector<FloatV> state(rows);
+        std::vector<detail_simd::CompletedMoments> vm(Q), dm(Q);
+        detail_simd::DoubleV completed_counts(0.0);
+        for (std::size_t k = 0; k < S && n; ++k) {
+            std::size_t out = 0;
+            for (std::size_t base = 0; base < n; base += W) {
+                const std::size_t lanes = std::min(W, n-base);
+                const MaskV valid = detail_simd::live_lanes(lanes);
+                FloatV s0(&a[0][base], stdx::element_aligned), s1(&a[1][base], stdx::element_aligned);
+                FloatV n0 = rng.next_normal();
+                FloatV n1 = rng.next_normal();
+                if (!detail_simd::evolve(s0, s1, n0, n1, valid,
+                        l00, l10, l11, drift0[k], drift1[k], diff0[k], diff1[k]))
+                    throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
+                state[0] = s0; state[1] = s1;
+                MaskV all_done(true);
+                for (std::size_t q = 0; q < Q; ++q) {
+                    const auto& d = data[q];
+                    FloatV pv(&a[2+3*q][base], stdx::element_aligned);
+                    FloatV accrued(&a[3+3*q][base], stdx::element_aligned);
+                    FloatV done_value(&a[4+3*q][base], stdx::element_aligned);
+                    const MaskV active = done_value == FloatV(0);
+                    FloatV ratio0 = s0 * FloatV(d.ref0), ratio1 = s1 * FloatV(d.ref1);
+                    if (detail_simd::invalid_positive(ratio0, valid) || detail_simd::invalid_positive(ratio1, valid))
+                        throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
+                    FloatV worst = stdx::min(ratio0, ratio1);
+                    MaskV done = !active;
+                    if (!detail_simd::phoenix_cashflow(worst, worst >= FloatV(d.cb[k]),
+                            worst >= FloatV(d.ac[k]), worst >= FloatV(d.downside),
+                            terms[q].memory, terms[q].autocall_barriers[k] > 0, k+1 == S,
+                            d.notional, d.cr[k], df[k], valid, pv, accrued, done) ||
+                        detail_simd::invalid_finite(pv, valid))
+                        throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
+                    all_done = all_done && done;
+                    state[2+3*q] = pv; state[3+3*q] = accrued;
+                    state[4+3*q] = select(done, FloatV(1), FloatV(0));
+                }
+                const MaskV survivors = valid && !all_done;
+                const MaskV completed = valid && all_done;
+                if (stdx::any_of(completed)) {
+                    const auto completed_mask = detail_simd::widen_mask(completed);
+                    stdx::where(completed_mask, completed_counts) += detail_simd::DoubleV(1.0);
+                    auto divisor = completed_counts;
+                    stdx::where(divisor == detail_simd::DoubleV(0.0), divisor) = detail_simd::DoubleV(1.0);
+                    const auto reciprocal = detail_simd::DoubleV(1.0) / divisor;
+                    const auto ref = detail_simd::widen(state[2]);
+                    for (std::size_t q = 0; q < Q; ++q) {
+                        const auto value = detail_simd::widen(state[2+3*q]);
+                        vm[q].add(value, completed_mask, reciprocal);
+                        dm[q].add(value - ref, completed_mask, reciprocal);
+                    }
+                }
+                const detail_simd::SurvivorPack pack(survivors);
+                for (std::size_t row = 0; row < rows; ++row)
+                    pack.store(state[row], b[row].data() + out);
+                out += pack.count;
+            }
+            n = out; a.swap(b);
+        }
+        for (std::size_t q = 0; q < Q; ++q) { vm[q].merge_into(gv[g][q], completed_counts); dm[q].merge_into(gd[g][q], completed_counts); }
+    } catch (...) { errors[g] = std::current_exception(); }
+    for (auto& error : errors) if (error) std::rethrow_exception(error);
     auto result = detail_simd::reduce_groups(gv, gd, Q);
     for (const auto& q : result)
         if (!detail::engine_finite(q.mean) || !detail::engine_finite(q.std_error) ||

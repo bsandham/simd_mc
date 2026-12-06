@@ -91,6 +91,64 @@ int main() {
         assert(std::abs(scalar_quote[i].mean - simd_quote[i].mean) < 5.0 * combined);
     }
 
+    // Every survivor mask must pack all numeric sidecars in the same order.
+    for (unsigned bits = 0; bits < (1u << simd::W); ++bits) {
+        simd::MaskV mask(false);
+        for (std::size_t lane = 0; lane < simd::W; ++lane) mask[lane] = (bits & (1u << lane)) != 0;
+        simd::detail_simd::SurvivorPack pack(mask);
+        simd::FloatV first([](auto i) { return float(i + 1); });
+        simd::FloatV second = first * simd::FloatV(10);
+        float a[simd::W]{}, b[simd::W]{};
+        pack.store(first, a); pack.store(second, b);
+        std::size_t out = 0;
+        for (std::size_t lane = 0; lane < simd::W; ++lane) if (bits & (1u << lane)) {
+            assert(a[out] == float(lane+1));
+            assert(b[out] == float(10*(lane+1)));
+            ++out;
+        }
+        assert(out == pack.count);
+    }
+
+    // Compact paths refill blocks between dates, while all quotes
+    // still share each path and worker count must not change the result.
+    auto compact_terms = simd_terms;
+    compact_terms.push_back(compact_terms.front());
+    auto compact = simd::price_phoenix_compact(m, compact_terms, 100003, 42, 1);
+    auto compact_parallel = simd::price_phoenix_compact(m, compact_terms, 100003, 42, 4);
+    for (std::size_t i = 0; i < compact_terms.size(); ++i) {
+        const auto& reference = scalar_quote[i % simd_terms.size()];
+        const double combined = std::hypot(reference.std_error, compact[i].std_error);
+        assert(std::abs(reference.mean - compact[i].mean) < 5 * combined);
+        assert(compact[i].mean == compact_parallel[i].mean);
+        assert(compact[i].std_error == compact_parallel[i].std_error);
+        assert(compact[i].difference == compact_parallel[i].difference);
+        assert(compact[i].difference_std_error == compact_parallel[i].difference_std_error);
+    }
+    assert(compact.back().difference == 0.0);
+    assert(compact.back().difference_std_error == 0.0);
+
+    // Late autocall pays the previously missed memory coupon at its payment date.
+    Market near_flat{{100, 100}, {1e-6, 1e-6}, {0, 0}, {{1, 0}, {0, 1}}, 0};
+    auto memory_terms = phoenix_terms({2, 2, .5, 0});
+    memory_terms.coupon_barriers = {2, .5, .5, .5};
+    auto no_coupon = memory_terms;
+    no_coupon.memory = false;
+    no_coupon.coupon_rates.assign(4, 0);
+    for (std::size_t count : {std::size_t(2), simd::W, simd::W+1, std::size_t(255), std::size_t(256), std::size_t(257)}) {
+        auto c = simd::price_phoenix_compact(near_flat, {memory_terms, no_coupon}, count, 42, 1);
+        auto p = simd::price_phoenix_compact(near_flat, {memory_terms, no_coupon}, count, 42, 4);
+        assert(std::abs(c[0].mean - 106) < 1e-4);
+        assert(std::abs(c[1].mean - 100) < 1e-4);
+        assert(std::abs(c[1].difference + 6) < 1e-4);
+        assert(c[0].mean == p[0].mean && c[0].std_error == p[0].std_error);
+        assert(c[1].difference == p[1].difference && c[1].difference_std_error == p[1].difference_std_error);
+    }
+    bool mixed_rejected = false;
+    auto mixed_market = near_flat; mixed_market.volatilities[0] = 0;
+    try { (void)simd::price_phoenix_compact(mixed_market, {memory_terms}, 2); }
+    catch (const std::invalid_argument&) { mixed_rejected = true; }
+    assert(mixed_rejected);
+
     // ---- determinism --------------------------------------------------------
     auto again = simd::price_rainbow(m, strikes, 100000, 42);
     for (int i = 0; i < 8; ++i) {
