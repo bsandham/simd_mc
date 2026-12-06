@@ -104,3 +104,47 @@ standard errors. The Stulz rows report zero standard error because the method is
 analytical, not because every source of numerical error is zero. Each measured repetition uses the same seed: repetitions
 measure latency, not sampling variability. Change the seed in both scripts for
 an independent statistical trial.
+
+## Compact Phoenix paths
+
+The opt-in compact engine packs surviving paths between observations, removing
+each path once all quotes on that path have terminated. The standard fixed kernel can still evolve every date for
+a SIMD block even after all its paths have terminated. Compaction adds overhead and its effect depends on the workload. The standard
+route remains a useful baseline for sheets with a long-lived quote.
+
+Measured locally with GCC 14.2.0, `-O3 -march=native -ffast-math -fopenmp`,
+AVX2 (8 float lanes), on an Intel Core i5-13420H, pinned to logical CPU 0 under
+WSL; one worker, 100,000 paths, seed 42, one warm-up per engine and median of 15
+timings. The engines alternate measurement order on each repetition.
+The host was not isolated. Both methods include setup and report the same
+statistics, but use different random streams. The full/compact ratio describes
+this workload and machine, not a general speed guarantee.
+
+The common market and Phoenix terms are those described above, except the
+single early-exit case has a 90% autocall barrier at each observation; the
+no-exit case disables autocall at every observation. The sheet has eight quotes:
+seven with autocall levels 95% to 107% in 2% increments, and an eighth with
+autocall disabled, so every path remains active until maturity for that quote.
+
+| Case | Sheets | Full median ms | Compact median ms | Full / compact |
+|:--|--:|--:|--:|--:|
+| Mixed early exit | 1 | 6.603 | 3.218 | 2.052 |
+| Autocall disabled | 1 | 8.024 | 7.549 | 1.063 |
+| Sheet with a non-calling quote | 8 | 29.517 | 30.787 | 0.959 |
+
+First quote estimates (mean ± standard error) were 100.793300 ± 0.009838
+and 100.790631 ± 0.009969 for early exit; 102.470997 ± 0.011693 and
+102.454239 ± 0.011992 for no exit; and 101.079270 ± 0.011012 and
+101.076584 ± 0.011216 for the sheet, full and compact respectively. The harness
+checks all quotes within five combined standard errors. This is a statistical
+sanity check on one seed, not a proof of correctness.
+
+```sh
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
+taskset -c 0 /tmp/phoenix_compact 100000 15
+```
+
+Select an allowed logical CPU on the machine used for reproduction. Based on
+these measurements, consider compact pricing for sheets that terminate early
+and benchmark the actual workload; use the standard route as a baseline for
+sheets with little early termination or a quote that keeps every path live.

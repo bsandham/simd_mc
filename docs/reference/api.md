@@ -20,6 +20,24 @@ thread, merge the per-chunk statistics with Chan's parallel Welford algorithm.
 Works for any combination of models, barriers and payoffs that satisfy the
 concepts.
 
+### `price_knock_in`
+
+```cpp
+auto result = simd_mc::price_knock_in(
+    simd_mc::models::GBM{.risk_free_rate = 0.05f, .volatility = 0.20f},
+    simd_mc::barriers::DoubleKnockOut{80.0f, 120.0f},
+    simd_mc::payoffs::Call{.strike = 100.0f},
+    simd_mc::SimConfig{.initial_spot = 100.0f, .n_paths = 100'000,
+                       .n_steps = 252, .T = 1.0f, .risk_free_rate = 0.05f});
+```
+
+Uses the exact analytic GBM vanilla price minus the simulated matching zero-rebate
+knock-out. The result's standard error is the knock-out Monte Carlo standard
+error. Supports European calls and puts with single up/down barriers (including
+bridge barriers with matching model volatility) and discrete double barriers.
+Rare knock-ins can suffer cancellation and sampling noise; compare the result
+with its standard error and increase paths as appropriate.
+
 ### `price_batch`
 
 ```cpp
@@ -120,10 +138,8 @@ auto mc = simd_mc::price(gbm, simd_mc::barriers::DownAndOut{.level = 80.0f},
 // the accuracy you need, the simulation was unnecessary
 ```
 
-Today the analytic header covers the down-and-out call only. Up-and-out and
-knock-in contracts follow from it by symmetry and parity on the continuous side,
-but the helpers are not shipped — for those, put the Monte Carlo and the closed
-form side by side yourself.
+The analytic barrier header covers the down-and-out call only. The separate
+`price_knock_in` entry point uses a simulated knock-out and analytic GBM vanilla.
 
 ## Configuration
 
@@ -189,8 +205,10 @@ namespace simd_mc::rng         { struct Philox; }
 | `payoffs::Call` / `payoffs::Put` | `European<OptionType::Call/Put>` |
 
 `SingleBarrier` carries `level` and (for bridge variants) `vol`; `GBM` carries
-`risk_free_rate`, `dividend_yield` and `volatility`. Knock-in barriers are not a
-policy — price them by parity, `V_knock-in = V_vanilla^BS - V_knock-out^MC`.
+`risk_free_rate`, `dividend_yield` and `volatility`. `DoubleKnockOut` has
+`lower` and `upper` levels; touching either on the initial date or any discrete
+grid date, including maturity, knocks out with no rebate. `price_knock_in`
+provides parity pricing for the corresponding knock-in.
 
 ## SIMD types
 

@@ -36,6 +36,15 @@ counts but need not match scalar results for the same seed. SIMD prices require
 two assets and a shared schedule, and reject inputs and results outside their
 supported float range.
 
+For eligible two-asset sheets with positive volatilities and a shared schedule,
+`simd::price_phoenix_compact(market, terms, paths, seed, workers)` has the same
+arguments and paired quote statistics as `simd::price_phoenix`. It densely packs
+surviving paths between observations, removing each path once all quotes on
+that path have terminated. It is
+opt-in and uses a different random stream, so the same seed does not give the
+same paths as the standard route. Performance depends on termination rates and
+sheet composition; see [the benchmark](explanation/structured-benchmarks.md).
+
 A Phoenix has one coupon barrier, coupon rate, autocall barrier and payment
 time per strictly increasing observation time. Rates are fractions of notional,
 not annualized. At each observation the worst performance is compared with the
@@ -47,6 +56,9 @@ if not called, principal is notional when worst performance is at least the
 downside barrier, and notional times worst performance otherwise. Any unpaid
 memory coupons expire on termination. Coupon and principal due on the same
 observation share that observation's payment date.
+
+A step-down autocall uses a decreasing `autocall_barriers` schedule; set all
+`coupon_rates` to zero for a couponless autocall.
 
 Rainbow pays notional times the positive part of best or worst performance
 minus strike for a call, or strike minus that performance for a put. It has

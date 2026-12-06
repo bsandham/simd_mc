@@ -64,7 +64,11 @@ Set `CMAKE_PREFIX_PATH` to the install prefix when configuring the consumer.
 The installed target requires C++23 and propagates OpenMP when it was found and
 enabled during installation (`SIMD_MC_ENABLE_OPENMP=OFF` disables it).
 
-See the [supported products catalogue](docs/reference/products.md) for contract scope and limits.
+A double knock-out uses `barriers::DoubleKnockOut{80.0f, 120.0f}`
+with `price`; touches on the initial spot or any discrete grid date terminate it.
+`price_knock_in` prices the corresponding European knock-in by analytic GBM
+vanilla minus simulated zero-rebate knock-out. See the
+[supported products catalogue](docs/reference/products.md) for scope and limits.
 
 ## Structured products
 
@@ -81,7 +85,9 @@ for the workload and caveats.
 
 `structured::price` uses SIMD for eligible two-asset Phoenix and rainbow sheets
 with a shared schedule. `structured::simd` provides the explicit SIMD entry
-points. `structured::scalar` provides the double-precision reference and
+points. The opt-in `structured::simd::price_phoenix_compact` packs surviving
+paths between observations, removing a path once all its quotes have terminated;
+it uses a different random stream. `structured::scalar` provides the double-precision reference and
 supports other asset counts and heterogeneous schedules. Numerical checks
 include a two-asset best-of call against the Stulz formula and Phoenix cases
 against deterministic and scalar references; they do not validate every contract
