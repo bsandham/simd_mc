@@ -20,7 +20,25 @@ For knock-in parity, an analytical vanilla value minus a simulated knock-out ret
 
 ## Phoenix and rainbow details
 
-Phoenix compares the worst spot/reference-spot ratio with each scheduled coupon and autocall barrier using `>=`. Coupon rates are fractions of notional. Optional memory accumulates unpaid rates until a coupon is paid. An autocall barrier of zero disables autocall for that date. Autocall pays notional and terminates the contract. At maturity, an outstanding note pays notional at or above the downside barrier and notional times worst performance below it. The engine checks the downside condition at maturity only. Unpaid memory expires on termination. A step-down autocall is expressed by decreasing scheduled autocall barriers; zero coupon rates produce a couponless autocall. Payment dates may follow observations. Call `reset()` before each new path, then observe the product in schedule order until termination.
+Phoenix compares the worst spot/reference-spot ratio with each scheduled
+coupon and autocall barrier using `>=`. Rates are fractions of notional and
+payment dates may follow observations. A qualifying coupon is paid independently
+of principal. Unpaid memory expires on termination.
+
+| Variant | Terms and payoff |
+|:--|:--|
+| Periodic coupons | Set `memory` for missed coupon accrual. Zero rates give no coupons and zero coupon barriers give unconditional coupons. |
+| Autocall schedule | Increasing or decreasing barriers express step-up or step-down schedules. Zero disables call on that date. |
+| Call premium | `autocall_premium_rates` is empty or has one finite nonnegative rate per observation. A call pays notional times one plus the rate. Disabled calls ignore their rates. |
+| Maturity cliff | With no buffer, principal is notional at or above `downside_barrier` and notional times worst performance below it. Zero gives capital protection. |
+| Maturity buffer | With `downside_barrier` zero, set `maturity_buffer` to `BufferedPrincipal{buffer, participation}`. Principal is `notional * max(0, 1 - participation * max((1 - buffer) - worst, 0))`. Buffer is in `[0, 1]` and participation is finite and positive. |
+
+Call principal overrides maturity principal at a final-observation call. The
+premium schedule can express Athena-style or elapsed-time snowball premiums,
+subject to the actual issuer terms. Periodic memory coupons have separate rules.
+Call `reset()` before each new path, then observe the product in schedule order
+until termination. See [structured product pricing](../structured_products.md)
+for a compact pricing example and validation details.
 
 Rainbow pays notional times the positive part of best or worst performance minus strike for a call, or strike minus that performance for a put. Performance is spot divided by reference spot. See [structured product pricing](../structured_products.md) for terms, examples, validation and shared-path results.
 
@@ -32,4 +50,4 @@ For seasoned Phoenix notes, `structured::price_phoenix_lifecycle` and its `struc
 
 The supplied single-asset model is GBM. The structured engine uses correlated risk-neutral GBM with constant rates, dividends, volatilities and correlation. It discounts cashflows at the constant rate. `structured::price` selects SIMD for eligible two-asset sheets with shared observation and payment schedules. The explicit SIMD APIs use single-precision paths and enforce float-range restrictions. `structured::scalar::price` uses double precision and supports one or more assets and products of one C++ type per call, including different observation schedules. It preserves the reference random stream for callers that compare seeded results across versions.
 
-The general single-asset engine accepts custom model, barrier and terminal-payoff policies, subject to its concepts and path-state interface. See [Add a model, barrier or payoff](../how-to/add-a-model-or-payoff.md). The scalar structured engine can price a custom product type implementing its observation/reset interface on the supplied GBM paths. Weighted baskets, Asian options, lookbacks and discretionary exercise beyond the American vanilla lattice require custom payoff state or additional engine work. Stochastic volatility requires model work. Calendar generation, holiday adjustment, credit and funding remain integration work.
+The general single-asset engine accepts custom model, barrier and terminal-payoff policies, subject to its concepts and path-state interface. See [Add a model, barrier or payoff](../how-to/add-a-model-or-payoff.md). Scalar Phoenix pricing supports worst-of baskets with one or more assets. The scalar structured engine can price a custom product type implementing its observation/reset interface on the supplied GBM paths. Weighted baskets, Asian options, lookbacks and discretionary exercise beyond the American vanilla lattice require custom payoff state or additional engine work. Stochastic volatility requires model work. Compact Phoenix pricing requires two positive-volatility assets and shared observation and payment grids. Single-asset, wider, weighted and best-of compact baskets, daily or continuous protection monitoring, distinct coupon and call fixings or settlement dates, terminal averaging or upside participation, and credit or discretionary issuer features require additional work. Paired delta and lifecycle valuation use fixed paths. Calendar generation, holiday adjustment, credit and funding remain integration work.

@@ -137,6 +137,7 @@ inline PhoenixLifecycleQuote price_phoenix_lifecycle(
         trim(terms.coupon_rates);
         trim(terms.coupon_barriers);
         trim(terms.autocall_barriers);
+        if (!terms.autocall_premium_rates.empty()) trim(terms.autocall_premium_rates);
         terms.observation_times = std::move(setup.times);
         terms.payment_times = std::move(setup.payments);
         if (terms.memory) {

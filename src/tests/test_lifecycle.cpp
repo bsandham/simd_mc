@@ -47,6 +47,18 @@ int main() {
     assert(pending2.known_unpaid_pv == 2 * std::exp(-.4 * 4 / 365));
     auto settled2 = simd::price_phoenix_lifecycle(two,d(2024,1,5),{{d(2024,1,1),{90,90}}},m2,4096);
     assert(settled2.known_unpaid_pv == 0);
+    // The historical missed coupon carries forward, and the future call uses
+    // the premium belonging to that date after the historical schedule is trimmed.
+    auto premium_terms = two;
+    premium_terms.terms.autocall_premium_rates = {.7, .1, .2};
+    Market premium_market{.spots={100,100},.volatilities={0,0},.dividend_yields={0,0},.correlation={{1,0},{0,1}},.rate=0};
+    auto premium_scalar = scalar::price_phoenix_lifecycle(premium_terms,d(2024,6,1),history,premium_market,1024);
+    assert(std::abs(premium_scalar.value - 115) < 1e-10);
+    auto premium_vector = simd::price_phoenix_lifecycle(premium_terms,d(2024,6,1),history,premium_market,1024);
+    assert(std::abs(premium_vector.value - 115) < 1e-10);
+    auto premium_known = scalar::price_phoenix_lifecycle(premium_terms,d(2025,1,1),
+        {{d(2024,1,1),{70,70}},{d(2025,1,1),{100,100}}},premium_market,1024);
+    assert(premium_known.terminated && std::abs(premium_known.known_unpaid_pv - 115) < 1e-10);
     auto no_memory = two; no_memory.terms.memory = false;
     auto plain = simd::price_phoenix_lifecycle(no_memory,d(2024,6,1),history,m2,4096);
     assert(std::abs(plain.value - 104 * std::exp(-.4 * double((d(2026,1,5)-d(2024,6,1)).count()) / 365)) < 1e-10);

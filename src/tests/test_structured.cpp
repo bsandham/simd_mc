@@ -43,6 +43,46 @@ int main() {
     cf = plain.observe(2, std::array{60., 200.});
     assert(cf.amount == 100 && cf.terminated); // barrier equality protects principal
 
+    // Premium is principal, independent of coupon and ignored on disabled dates.
+    auto enhanced = t;
+    enhanced.downside_barrier = 0;
+    enhanced.memory = true;
+    enhanced.autocall_premium_rates = {.5, .1, .2};
+    enhanced.maturity_buffer = BufferedPrincipal{.buffer = .2, .participation = 2};
+    Phoenix premium(enhanced);
+    assert(premium.observe(0, std::array{70., 200.}).amount == 0);
+    cf = premium.observe(1, std::array{100., 200.});
+    assert(std::abs(cf.amount - 115) < 1e-12 && cf.terminated);
+    enhanced.autocall_barriers = {0, 0, 0};
+    for (auto [spot, expected] : std::array{std::pair{80.,100.}, std::pair{70.,80.}, std::pair{30.,0.}}) {
+        Phoenix buffered(enhanced);
+        buffered.observe(0, std::array{70., 200.});
+        buffered.observe(1, std::array{70., 200.});
+        auto result = buffered.observe(2, std::array{spot, 200.});
+        // Subtract the independently due coupon to check principal.
+        const double coupon = spot >= 80 ? 9 : 0;
+        assert(std::abs(result.amount - expected - coupon) < 1e-12 && result.terminated);
+    }
+    enhanced.autocall_barriers[2] = .5;
+    Phoenix final_call(enhanced);
+    final_call.observe(0, std::array{70., 200.});
+    final_call.observe(1, std::array{70., 200.});
+    cf = final_call.observe(2, std::array{70., 200.});
+    assert(std::abs(cf.amount - 120) < 1e-12 && cf.terminated);
+    auto rejects = [](const PhoenixTerms& terms) {
+        try { Phoenix ignored(terms); } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    auto invalid = enhanced; invalid.autocall_premium_rates = {.1}; assert(rejects(invalid));
+    for (double x : {-1., std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        invalid = enhanced; invalid.autocall_premium_rates[0] = x; assert(rejects(invalid));
+        invalid = enhanced; invalid.maturity_buffer->buffer = x; assert(rejects(invalid));
+        invalid = enhanced; invalid.maturity_buffer->participation = x; assert(rejects(invalid));
+    }
+    invalid = enhanced; invalid.maturity_buffer->buffer = 1.01; assert(rejects(invalid));
+    invalid = enhanced; invalid.maturity_buffer->participation = 0; assert(rejects(invalid));
+    invalid = enhanced; invalid.downside_barrier = .5; assert(rejects(invalid));
+
     for (bool best : {false, true}) for (bool call : {false, true}) {
         Rainbow r({.reference_spots = {100, 200}, .maturity = 1, .payment_time = 1.2,
                    .strike = 1, .notional = 100, .best_of = best, .is_call = call});

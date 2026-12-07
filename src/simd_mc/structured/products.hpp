@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -39,6 +40,11 @@ inline void observation(std::size_t i, std::size_t expected, bool done,
 }
 } // namespace detail
 
+struct BufferedPrincipal {
+    double buffer = 0;
+    double participation = 1;
+};
+
 struct PhoenixTerms {
     std::vector<double> reference_spots;
     std::vector<double> observation_times;
@@ -50,6 +56,8 @@ struct PhoenixTerms {
     double notional = 1.0;
     double downside_barrier = 0.0;
     bool memory = false;
+    std::vector<double> autocall_premium_rates{};
+    std::optional<BufferedPrincipal> maturity_buffer{};
 };
 
 class Phoenix {
@@ -59,10 +67,18 @@ public:
         const auto n = terms_.observation_times.size();
         detail::require(n > 0 && terms_.payment_times.size() == n &&
                         terms_.coupon_barriers.size() == n && terms_.coupon_rates.size() == n &&
-                        terms_.autocall_barriers.size() == n, "invalid Phoenix schedule sizes");
+                        terms_.autocall_barriers.size() == n &&
+                        (terms_.autocall_premium_rates.empty() || terms_.autocall_premium_rates.size() == n),
+                        "invalid Phoenix schedule sizes");
         detail::require(detail::finite(terms_.notional) && terms_.notional > 0 &&
                         detail::finite(terms_.downside_barrier) && terms_.downside_barrier >= 0,
                         "invalid Phoenix principal terms");
+        if (terms_.maturity_buffer) {
+            const auto& b = *terms_.maturity_buffer;
+            detail::require(terms_.downside_barrier == 0 && detail::finite(b.buffer) &&
+                            b.buffer >= 0 && b.buffer <= 1 && detail::finite(b.participation) &&
+                            b.participation > 0, "invalid Phoenix buffer terms");
+        }
         double previous = 0.0;
         for (std::size_t i = 0; i < n; ++i) {
             const double t = terms_.observation_times[i], p = terms_.payment_times[i];
@@ -72,6 +88,9 @@ public:
                             detail::finite(terms_.coupon_rates[i]) && terms_.coupon_rates[i] >= 0 &&
                             detail::finite(terms_.autocall_barriers[i]) && terms_.autocall_barriers[i] >= 0,
                             "invalid Phoenix barrier or coupon");
+            if (!terms_.autocall_premium_rates.empty())
+                detail::require(detail::finite(terms_.autocall_premium_rates[i]) &&
+                                terms_.autocall_premium_rates[i] >= 0, "invalid Phoenix autocall premium");
             previous = t;
         }
     }
@@ -94,8 +113,13 @@ public:
         const bool called = terms_.autocall_barriers[i] > 0 && worst >= terms_.autocall_barriers[i];
         const bool maturity = i + 1 == terms_.observation_times.size();
         double principal = 0;
-        if (called) principal = terms_.notional;
-        else if (maturity) principal = terms_.notional * (worst < terms_.downside_barrier ? worst : 1.0);
+        if (called) {
+            const double premium = terms_.autocall_premium_rates.empty() ? 0 : terms_.autocall_premium_rates[i];
+            principal = terms_.notional * (1 + premium);
+        } else if (maturity && terms_.maturity_buffer) {
+            const auto& b = *terms_.maturity_buffer;
+            principal = terms_.notional * std::max(0.0, 1 - b.participation * std::max((1 - b.buffer) - worst, 0.0));
+        } else if (maturity) principal = terms_.notional * (worst < terms_.downside_barrier ? worst : 1.0);
         ++next_;
         done_ = called || maturity;
         return {coupon + principal, terms_.payment_times[i], done_};
