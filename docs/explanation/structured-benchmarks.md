@@ -148,3 +148,45 @@ Select an allowed logical CPU on the machine used for reproduction. Based on
 these measurements, consider compact pricing for sheets that terminate early
 and benchmark the actual workload; use the standard route as a baseline for
 sheets with little early termination or a quote that keeps every path live.
+
+### Scheduled call premiums and buffered maturity principal
+
+On the same machine, a separate run on 2026-12-07 used GCC 14.2.0 with
+`-O3 -mavx2 -mfma -ffast-math -fopenmp`, pinned to logical CPU 0. Each
+engine used one worker, 100,000 paths and seed 42; timings are medians of 15
+alternating runs after one warm-up. These measurements include pricing setup.
+The host was not isolated. Both scenarios use the market, observation dates,
+coupons and memory described above, with call premiums of 1%, 2%, 3% and 4%
+of notional on successive dates. The callable scenario has a 95% call barrier;
+the other disables calls. If the note survives, principal is
+`100 * max(0, 1 - 2 * max(0.9 - worst, 0))` at maturity.
+
+| Scenario | Fixed ms | Compact ms | Fixed mean ± SE | Compact mean ± SE |
+|:--|--:|--:|--:|--:|
+| Callable | 5.127 | 3.489 | 97.672584 ± 0.038312 | 97.562393 ± 0.038629 |
+| No call | 5.130 | 5.979 | 95.216163 ± 0.043144 | 95.149166 ± 0.043458 |
+
+QuantLib 1.33 generated correlated GBM paths for an independent scalar payoff
+implementation, with 100,000 paths and seed 42. It generates all four dates
+for every path, including called paths. The native C++ executable was compiled
+with GCC 14.2.0 and `-O3 -march=native -ffast-math` and linked to an external
+prebuilt distribution library. It used one warm-up and 15 measured runs per
+scenario on CPU 0; timings include setup. The library was built separately,
+with its own compiler and optimization settings. The implementations use
+different random streams, and estimates are compared statistically.
+
+| Scenario | QuantLib median ms | QuantLib mean ± SE |
+|:--|--:|--:|
+| Callable | 193.123 | 97.629700 ± 0.038315 |
+| No call | 194.582 | 95.217565 ± 0.043032 |
+
+The fixed and compact estimates are within 1.3 combined standard errors of the
+corresponding QuantLib-path estimate. To reproduce the native timings and
+estimates, install the QuantLib development headers and library, then run:
+
+```sh
+g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
+taskset -c 0 /tmp/phoenix_compact 100000 15
+g++-14 -std=c++23 -O3 -march=native -ffast-math benchmarks/quantlib_autocall.cpp -lQuantLib -o /tmp/quantlib_autocall
+taskset -c 0 /tmp/quantlib_autocall 100000 15
+```

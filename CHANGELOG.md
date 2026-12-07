@@ -15,6 +15,8 @@ Prose release notes. The numerical results behind each change live in
 
 ### Added
 
+- Optional scheduled autocall premiums and buffered maturity principal for
+  Phoenix notes, supported by fixed and compact pricing.
 - Opt-in `price_batch_compact` reuses SIMD lanes once all discrete barrier
   quotes on a shared path have knocked out. It preserves covariance-aware
   weighted portfolios and reports batch-level work counters; its random stream

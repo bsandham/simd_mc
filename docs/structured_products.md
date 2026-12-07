@@ -46,19 +46,62 @@ same paths as the standard route. Performance depends on termination rates and
 sheet composition; see [the benchmark](explanation/structured-benchmarks.md).
 
 A Phoenix has one coupon barrier, coupon rate, autocall barrier and payment
-time per strictly increasing observation time. Rates are fractions of notional,
-not annualized. At each observation the worst performance is compared with the
-barriers using `>=`. If the coupon barrier is met, the coupon is paid; with
-memory it also includes all unpaid past coupon rates. If not, a memory coupon
-is carried forward. A zero autocall barrier disables autocall at that date;
-otherwise meeting it returns notional and terminates the product. At maturity,
-if not called, principal is notional when worst performance is at least the
-downside barrier, and notional times worst performance otherwise. Any unpaid
-memory coupons expire on termination. Coupon and principal due on the same
-observation share that observation's payment date.
+time per strictly increasing observation time. Rates are fractions of notional
+per observation. At each observation the worst performance is compared with the
+barriers using `>=`. A qualifying coupon is paid independently of principal.
+Memory carries missed coupon rates forward until a coupon qualifies. Unpaid
+memory expires on termination. Coupon and principal due at the same observation
+share its payment date.
 
-A step-down autocall uses a decreasing `autocall_barriers` schedule; set all
-`coupon_rates` to zero for a couponless autocall.
+| Variant | Terms |
+|:--|:--|
+| Memory or non-memory Phoenix | Set `memory` and the coupon schedules. |
+| Couponless or fixed coupon | Set coupon rates to zero, or coupon barriers to zero for unconditional scheduled coupons. |
+| Step-down or step-up autocall | Set the `autocall_barriers` schedule. Zero disables call at that observation, allowing deferral. |
+| Call premium | Set `autocall_premium_rates` to one fractional rate per observation. Empty means zero. A call pays notional times one plus its rate. A disabled call ignores its scheduled premium. |
+| Maturity cliff or capital protection | Without a buffer, maturity principal is notional at or above `downside_barrier` and notional times worst performance below it. A zero barrier protects principal. |
+| Buffered maturity principal | Set `maturity_buffer` and use a zero `downside_barrier`. Principal is `notional * max(0, 1 - participation * max((1 - buffer) - worst, 0))`. |
+
+Premium rates must be finite and nonnegative. Buffer must be in `[0, 1]` and
+participation must be finite and positive. A call takes precedence over maturity
+principal, including on the final observation. Both fixed and compact pricing
+support these payoffs. For example, an Athena-style call premium or an
+elapsed-time snowball premium can be expressed as a schedule of rates, with
+zero coupon rates if there are no periodic coupons. Phoenix memory accumulates missed periodic coupons. Issuer terms vary and should be checked
+against the payoff being modeled.
+
+This example prices a deferred, step-down worst-of autocall with an increasing
+call premium and buffered maturity principal:
+
+```cpp
+#include <simd_mc/simd_mc.hpp>
+#include <vector>
+
+int main() {
+    using namespace simd_mc::structured;
+    Market market{.spots = {100, 100}, .volatilities = {0.2, 0.25},
+        .dividend_yields = {0, 0}, .correlation = {{1, 0.4}, {0.4, 1}},
+        .rate = 0.03};
+    PhoenixTerms terms{.reference_spots = {100, 100},
+        .observation_times = {1, 2, 3}, .payment_times = {1, 2, 3},
+        .coupon_barriers = {0, 0, 0}, .coupon_rates = {0, 0, 0},
+        .autocall_barriers = {0, 1.0, 0.9}, .notional = 100,
+        .downside_barrier = 0, .memory = false,
+        .autocall_premium_rates = {0, 0.12, 0.18},
+        .maturity_buffer = BufferedPrincipal{.buffer = 0.1, .participation = 1}};
+    auto quotes = simd::price_phoenix_compact(market, std::vector{terms}, 100000, 42, 4);
+    // quotes[0].mean and quotes[0].std_error
+}
+```
+
+Compact pricing requires exactly two GBM assets with strictly positive
+volatilities and shared observation and payment grids. A path is retired once
+all its quotes terminate. Paired spot delta and lifecycle pricing use the fixed
+route. Lifecycle adapters trim scheduled terms as historical observations are
+replayed. Scalar Phoenix pricing supports worst-of baskets with one or more
+assets. Weighted or best-of baskets require additional modeling. Daily or continuous protection monitoring, distinct coupon and call
+fixings or settlement dates, terminal averaging or upside participation, and issuer
+credit or discretionary features require additional modeling.
 
 Rainbow pays notional times the positive part of best or worst performance
 minus strike for a call, or strike minus that performance for a put. It has

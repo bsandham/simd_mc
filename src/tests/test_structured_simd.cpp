@@ -143,6 +143,70 @@ int main() {
         assert(c[0].mean == p[0].mean && c[0].std_error == p[0].std_error);
         assert(c[1].difference == p[1].difference && c[1].difference_std_error == p[1].difference_std_error);
     }
+    // Premium is paid with the memory coupon when the note calls; buffered
+    // principal is paid only when it survives to maturity.
+    auto premium = memory_terms;
+    premium.autocall_premium_rates = {0.01, 0.02, 0.10, 0.20};
+    premium.downside_barrier = 0;
+    premium.maturity_buffer = BufferedPrincipal{.buffer = 0.1, .participation = 2};
+    auto buffered = premium;
+    buffered.autocall_barriers.assign(4, 0);
+    buffered.coupon_rates.assign(4, 0);
+    Market depressed = near_flat;
+    depressed.spots = {70, 80};
+    auto premium_result = simd::price_phoenix_compact(near_flat, {premium}, 257, 42, 2);
+    assert(std::abs(premium_result[0].mean - 116) < 1e-3);
+    auto buffered_result = simd::price_phoenix_compact(depressed, {buffered}, 257, 42, 2);
+    assert(std::abs(buffered_result[0].mean - 60) < 1e-3);
+    auto fixed_buffered = simd::price_phoenix(depressed, {buffered}, 257, 42, 2);
+    assert(std::abs(fixed_buffered[0].mean - 60) < 1e-3);
+    auto fixed_premium = simd::price_phoenix(near_flat, {premium}, 257, 42, 2);
+    assert(std::abs(fixed_premium[0].mean - 116) < 1e-3);
+
+    // The deterministic leg remains the bottleneck in mixed-volatility mode.
+    Market mixed_buffer_market{{70, 200}, {0, .01}, {0, 0}, {{1, 0}, {0, 1}}, 0};
+    auto mixed_buffer = simd::price_phoenix(mixed_buffer_market, {buffered}, 257, 42, 2);
+    assert(std::abs(mixed_buffer[0].mean - 60) < 1e-3);
+    assert(mixed_buffer[0].std_error == 0);
+    auto clamped = buffered;
+    clamped.maturity_buffer->participation = 10;
+    assert(simd::price_phoenix_compact(depressed, {clamped}, 257)[0].mean == 0);
+
+    auto stochastic_premium = premium;
+    stochastic_premium.autocall_barriers = {1.05, 1.05, 1.05, 1.05};
+    auto stochastic_buffer = stochastic_premium;
+    stochastic_buffer.autocall_barriers.assign(4, 0);
+    const std::vector<PhoenixTerms> extended{stochastic_premium, stochastic_buffer, stochastic_premium,
+                                              phoenix_terms({1.05, 1.05, 1.05, 1.05})};
+    std::vector<Phoenix> extended_scalar;
+    for (const auto& t : extended) extended_scalar.emplace_back(t);
+    const auto scalar_extended = scalar::price(m, extended_scalar, 100003, 42, 1);
+    const auto compact_extended = simd::price_phoenix_compact(m, extended, 100003, 42, 1);
+    const auto compact_extended_parallel = simd::price_phoenix_compact(m, extended, 100003, 42, 4);
+    const auto fixed_extended = simd::price_phoenix(m, extended, 100003, 42, 2);
+    for (std::size_t i = 0; i < extended.size(); ++i) {
+        const double compact_error = std::hypot(scalar_extended[i].std_error, compact_extended[i].std_error);
+        const double fixed_error = std::hypot(scalar_extended[i].std_error, fixed_extended[i].std_error);
+        assert(std::abs(scalar_extended[i].mean - compact_extended[i].mean) < 5 * compact_error);
+        assert(std::abs(scalar_extended[i].mean - fixed_extended[i].mean) < 5 * fixed_error);
+        assert(compact_extended[i].mean == compact_extended_parallel[i].mean);
+        assert(compact_extended[i].std_error == compact_extended_parallel[i].std_error);
+        assert(compact_extended[i].difference == compact_extended_parallel[i].difference);
+        assert(compact_extended[i].difference_std_error == compact_extended_parallel[i].difference_std_error);
+    }
+    assert(compact_extended[2].difference == 0 && compact_extended[2].difference_std_error == 0);
+
+    // Disabled call dates do not need to represent their unused premiums.
+    auto unused_premium = buffered;
+    unused_premium.autocall_premium_rates.assign(4, 1e100);
+    assert(std::abs(simd::price_phoenix_compact(depressed, {unused_premium}, 257)[0].mean - 60) < 1e-3);
+    auto overflow_premium = premium;
+    overflow_premium.autocall_premium_rates[2] = 1e100;
+    bool premium_rejected = false;
+    try { (void)simd::price_phoenix_compact(near_flat, {overflow_premium}, 2); }
+    catch (const std::exception&) { premium_rejected = true; }
+    assert(premium_rejected);
+
     bool mixed_rejected = false;
     auto mixed_market = near_flat; mixed_market.volatilities[0] = 0;
     try { (void)simd::price_phoenix_compact(mixed_market, {memory_terms}, 2); }

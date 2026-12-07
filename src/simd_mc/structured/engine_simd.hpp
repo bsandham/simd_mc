@@ -203,10 +203,40 @@ inline void accumulate(const std::vector<FloatV>& pv, std::size_t lanes,
     }
 }
 
+// Optional terms are prepared once per quote, never per path.
+struct PhoenixExtensions {
+    std::vector<float> call_principal;
+    bool buffered = false;
+    float buffer_strike = 0, participation = 0;
+};
+inline PhoenixExtensions phoenix_extensions(const PhoenixTerms& t) {
+    PhoenixExtensions result;
+    if (!t.autocall_premium_rates.empty()) {
+        result.call_principal.reserve(t.autocall_barriers.size());
+        for (std::size_t k = 0; k < t.autocall_barriers.size(); ++k)
+            result.call_principal.push_back(t.autocall_barriers[k] > 0
+                ? f(t.notional * (1.0 + t.autocall_premium_rates[k])) : 0.0f);
+    }
+    if (t.maturity_buffer) {
+        result.buffered = true;
+        result.buffer_strike = f(1.0 - t.maturity_buffer->buffer);
+        result.participation = f(t.maturity_buffer->participation);
+    }
+    return result;
+}
+
+inline bool has_phoenix_extensions(const std::vector<PhoenixTerms>& terms) {
+    return std::any_of(terms.begin(), terms.end(), [](const auto& t) {
+        return !t.autocall_premium_rates.empty() || t.maturity_buffer.has_value();
+    });
+}
+
 // Shared Phoenix cashflow rules, used by fixed blocks and compacted paths.
+template<bool Extended>
 inline bool phoenix_cashflow(FloatV worst, MaskV coupon_met, MaskV call_met,
         MaskV downside_met, bool memory, bool has_call, bool maturity,
         float notional, float rate, float discount_factor, MaskV valid,
+        const PhoenixExtensions* ext, std::size_t observation,
         FloatV& pv, FloatV& accrued, MaskV& done) {
     bool invalid = false;
     const MaskV active = !done;
@@ -218,9 +248,23 @@ inline bool phoenix_cashflow(FloatV worst, MaskV coupon_met, MaskV call_met,
     const FloatV coupon = select(pay_mask, FloatV(notional) * paid, FloatV(0));
     if (memory) accrued = select(pay_mask, FloatV(0), accrued);
     const MaskV call = active && MaskV(has_call) && call_met;
-    const FloatV principal = select(call, FloatV(notional),
-        select(active && MaskV(maturity), FloatV(notional) *
-            select(!downside_met, worst, FloatV(1)), FloatV(0)));
+    FloatV principal;
+    if constexpr (Extended) {
+        FloatV maturity_fraction = select(!downside_met, worst, FloatV(1));
+        if (ext->buffered && maturity) {
+            const FloatV loss = stdx::max(FloatV(ext->buffer_strike) - worst, FloatV(0));
+            maturity_fraction = stdx::max(FloatV(1) - FloatV(ext->participation) * loss, FloatV(0));
+            if (invalid_range(DoubleV(notional) * widen(maturity_fraction),
+                              widen_mask(valid && active && !call))) invalid = true;
+        }
+        const float call_amount = ext->call_principal.empty() ? notional : ext->call_principal[observation];
+        principal = select(call, FloatV(call_amount),
+            select(active && MaskV(maturity), FloatV(notional) * maturity_fraction, FloatV(0)));
+    } else {
+        principal = select(call, FloatV(notional),
+            select(active && MaskV(maturity), FloatV(notional) *
+                select(!downside_met, worst, FloatV(1)), FloatV(0)));
+    }
     const DoubleV flow = widen(coupon) + widen(principal);
     if (invalid_range(flow, widen_mask(valid)) ||
         invalid_range(flow * DoubleV(discount_factor), widen_mask(valid))) invalid = true;
@@ -311,11 +355,13 @@ struct CompletedMoments {
 // final downside barrier are all expressed as masked selects — no per-lane
 // branch survives in the generated code.
 // ---------------------------------------------------------------------------
-inline std::vector<QuoteResult> price_phoenix(const Market& market,
+namespace detail_simd {
+template<bool Extended>
+inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
                                               std::vector<PhoenixTerms> terms,
                                               std::size_t paths,
-                                              std::uint64_t seed = 42,
-                                              int workers = 0) {
+                                              std::uint64_t seed,
+                                              int workers) {
     if (terms.empty()) throw std::invalid_argument("no products");
     if (paths < 2) throw std::invalid_argument("at least two paths required");
     if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
@@ -364,6 +410,8 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
     const std::size_t Q = terms.size();
     std::vector<float> inv_ref0(Q), inv_ref1(Q), notional(Q), downside(Q);
     std::vector<bool> memory(Q);
+    std::vector<detail_simd::PhoenixExtensions> extensions;
+    if constexpr (Extended) extensions.reserve(Q);
     struct FixedObservation { float ratio; bool coupon, call, downside; };
     std::vector<std::vector<FixedObservation>> fixed;
     if (deterministic >= 0) fixed.resize(Q, std::vector<FixedObservation>(S));
@@ -372,6 +420,7 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
     std::vector<std::vector<float>> autocall(Q, std::vector<float>(S));
     std::vector<std::vector<bool>> has_autocall(Q, std::vector<bool>(S));
     for (std::size_t q = 0; q < Q; ++q) {
+        if constexpr (Extended) extensions.push_back(detail_simd::phoenix_extensions(terms[q]));
         inv_ref0[q] = deterministic == 0 ? 1.0f : detail_simd::f(1.0 / terms[q].reference_spots[0]);
         inv_ref1[q] = deterministic == 1 ? 1.0f : detail_simd::f(1.0 / terms[q].reference_spots[1]);
         notional[q] = detail_simd::f(terms[q].notional);
@@ -445,12 +494,12 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
                             : worst >= FloatV(rounded);
                     };
 
-                    if (!detail_simd::phoenix_cashflow(worst,
+                    if (!detail_simd::phoenix_cashflow<Extended>(worst,
                             meets(&FixedObservation::coupon, coupon_barrier[q][k]),
                             meets(&FixedObservation::call, autocall[q][k]),
                             meets(&FixedObservation::downside, downside[q]), memory[q],
                             has_autocall[q][k], k + 1 == S, notional[q], coupon_rate[q][k],
-                            df_obs[k], valid, pv[q], accrued[q], done[q])) invalid[g] = 1;
+                            df_obs[k], valid, Extended ? &extensions[q] : nullptr, k, pv[q], accrued[q], done[q])) invalid[g] = 1;
                 }
             }
 
@@ -482,11 +531,22 @@ inline std::vector<QuoteResult> price_phoenix(const Market& market,
     return result;
 }
 
+} // namespace detail_simd
+
+inline std::vector<QuoteResult> price_phoenix(const Market& market,
+        std::vector<PhoenixTerms> terms, std::size_t paths, std::uint64_t seed = 42, int workers = 0) {
+    const bool extended = detail_simd::has_phoenix_extensions(terms);
+    return extended ? detail_simd::price_phoenix_impl<true>(market, std::move(terms), paths, seed, workers)
+                    : detail_simd::price_phoenix_impl<false>(market, std::move(terms), paths, seed, workers);
+}
+
 // Opt-in observation-by-observation compaction. All surviving paths in a
 // block share an observation date and the same random path across quotes.
-inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
+namespace detail_simd {
+template<bool Extended>
+inline std::vector<QuoteResult> price_phoenix_compact_impl(const Market& market,
         std::vector<PhoenixTerms> terms, std::size_t paths,
-        std::uint64_t seed = 42, int workers = 0) {
+        std::uint64_t seed, int workers) {
     if (terms.empty()) throw std::invalid_argument("no products");
     if (paths < 2) throw std::invalid_argument("at least two paths required");
     if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
@@ -517,8 +577,11 @@ inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
     }
     struct QuoteData { float ref0, ref1, notional, downside; std::vector<float> cb, cr, ac; };
     std::vector<QuoteData> data(Q);
+    std::vector<detail_simd::PhoenixExtensions> extensions;
+    if constexpr (Extended) extensions.reserve(Q);
     for (std::size_t q = 0; q < Q; ++q) {
         auto& d = data[q]; const auto& t = terms[q];
+        if constexpr (Extended) extensions.push_back(detail_simd::phoenix_extensions(t));
         d.ref0 = detail_simd::f(1/t.reference_spots[0]); d.ref1 = detail_simd::f(1/t.reference_spots[1]);
         d.notional = detail_simd::f(t.notional); d.downside = detail_simd::f(t.downside_barrier);
         for (std::size_t k = 0; k < S; ++k) {
@@ -571,10 +634,10 @@ inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
                         throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
                     FloatV worst = stdx::min(ratio0, ratio1);
                     MaskV done = !active;
-                    if (!detail_simd::phoenix_cashflow(worst, worst >= FloatV(d.cb[k]),
+                    if (!detail_simd::phoenix_cashflow<Extended>(worst, worst >= FloatV(d.cb[k]),
                             worst >= FloatV(d.ac[k]), worst >= FloatV(d.downside),
                             terms[q].memory, terms[q].autocall_barriers[k] > 0, k+1 == S,
-                            d.notional, d.cr[k], df[k], valid, pv, accrued, done) ||
+                            d.notional, d.cr[k], df[k], valid, Extended ? &extensions[q] : nullptr, k, pv, accrued, done) ||
                         detail_simd::invalid_finite(pv, valid))
                         throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
                     all_done = all_done && done;
@@ -615,6 +678,15 @@ inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
 }
 
 // ---------------------------------------------------------------------------
+} // namespace detail_simd
+
+inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
+        std::vector<PhoenixTerms> terms, std::size_t paths, std::uint64_t seed = 42, int workers = 0) {
+    const bool extended = detail_simd::has_phoenix_extensions(terms);
+    return extended ? detail_simd::price_phoenix_compact_impl<true>(market, std::move(terms), paths, seed, workers)
+                    : detail_simd::price_phoenix_compact_impl<false>(market, std::move(terms), paths, seed, workers);
+}
+
 // Rainbow: a single maturity observation, no path state beyond the payoff.
 // ---------------------------------------------------------------------------
 inline std::vector<QuoteResult> price_rainbow(const Market& market,
