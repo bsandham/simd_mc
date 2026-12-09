@@ -180,11 +180,12 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
 /// which includes covariance from using common random paths.
 inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> quotes,
                                SimConfig config, std::span<const double> weights = {}) {
+    config.validate();
     if (!weights.empty() && weights.size() != quotes.size())
         throw std::invalid_argument("portfolio weights must match quote count");
     BatchResult empty;
     empty.quotes.resize(quotes.size());
-    if (quotes.empty() || config.n_paths <= 0 || config.n_steps <= 0) return empty;
+    if (quotes.empty()) return empty;
 
     int threads = 1;
 #ifdef _OPENMP

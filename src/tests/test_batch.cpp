@@ -58,7 +58,9 @@ int main() {
     auto single = price(models::GBM{.volatility = 0.20f},
         barriers::DownAndOut{.level = 80.0f},
         payoffs::Call{.strike = 100.0f}, config);
-    // Edge cases: empty quotes, mismatched weights, non-positive paths.
+    // Edge cases: empty quotes, mismatched weights, invalid config.
+    // A non-positive path count used to return empty quotes silently;
+    // SimConfig::validate() now throws instead.
     {
         auto empty_quotes = price_batch(models::GBM{.volatility = 0.20f},
                                         std::span<const BatchQuote>{}, config);
@@ -77,11 +79,13 @@ int main() {
 
         const SimConfig no_paths{.initial_spot = 100.0f, .n_paths = 0,
             .n_steps = 16, .T = 1.0f};
-        auto zero = price_batch(models::GBM{.volatility = 0.20f}, quotes, no_paths);
-        assert(zero.quotes.size() == quotes.size());
-        for (const auto& quote : zero.quotes)
-            assert(quote.paths_simulated == 0 && quote.price == 0.0);
-        assert(!zero.portfolio);
+        bool threw_no_paths = false;
+        try {
+            (void)price_batch(models::GBM{.volatility = 0.20f}, quotes, no_paths);
+        } catch (const std::invalid_argument&) {
+            threw_no_paths = true;
+        }
+        assert(threw_no_paths);
     }
 
     const double tolerance = 5.0 * std::hypot(single.std_error,

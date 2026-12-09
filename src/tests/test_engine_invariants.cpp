@@ -3,9 +3,12 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <utility>
 
 using namespace simd_mc;
@@ -235,5 +238,40 @@ int main() {
             for (; j < 8; ++j)
                 assert(lanes.spot[j] == 0 && lanes.steps_remaining[j] == 0);
         }
+    }
+
+    // Invalid configs must fail loudly instead of silently pricing nothing.
+    {
+        const auto gbm = models::GBM{.volatility = .2f};
+        const auto barrier = barriers::DownAndOut{.level = 95.0f};
+        const auto payoff = payoffs::Call{.strike = 100.0f};
+        const std::array quotes{BatchQuote{
+            .direction = barriers::Direction::Down,
+            .barrier = 80.0f, .strike = 100.0f}};
+        auto expect_throw = [&](const SimConfig& bad) {
+            bool threw_price = false, threw_batch = false;
+            try { (void)price(gbm, barrier, payoff, bad); }
+            catch (const std::invalid_argument&) { threw_price = true; }
+            try { (void)price_batch(gbm, quotes, bad); }
+            catch (const std::invalid_argument&) { threw_batch = true; }
+            assert(threw_price && threw_batch);
+        };
+        const SimConfig base{.initial_spot = 100.0f, .n_paths = 100,
+            .n_steps = 5, .T = 1.0f};
+        auto bad = base; bad.n_paths = 0; expect_throw(bad);
+        bad = base; bad.n_steps = 0; expect_throw(bad);
+        bad = base; bad.T = 0.0f; expect_throw(bad);
+        bad = base; bad.initial_spot = 0.0f; expect_throw(bad);
+        bad = base;
+        bad.initial_spot = std::numeric_limits<float>::quiet_NaN();
+        expect_throw(bad);
+        bad = base;
+        bad.risk_free_rate = std::numeric_limits<float>::infinity();
+        expect_throw(bad);
+        bad = base; bad.n_threads = -1; expect_throw(bad);
+        bad = base; bad.compaction_threshold = -1; expect_throw(bad);
+        // A valid config still prices: no throw, all paths simulated.
+        const auto ok = price(gbm, barrier, payoff, base);
+        assert(ok.paths_simulated == base.n_paths);
     }
 }

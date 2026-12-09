@@ -1,6 +1,7 @@
 #pragma once
 /// simd_mc/core/sim_config.hpp
 
+#include <bit>
 #include <cmath>
 #include <thread>
 #include <stdexcept>
@@ -16,6 +17,32 @@ struct SimConfig {
     float risk_free_rate = 0.05f;
     int   n_threads      = 0;
     int   compaction_threshold = 0;  // 0 selects the calibrated default
+
+    /// Reject configs that would silently price nothing or divide by zero.
+    /// Called by price()/price_batch() before any simulation work, so a
+    /// typo in the config fails loudly instead of returning empty results.
+    /// The finiteness check inspects the exponent bits directly:
+    /// std::isfinite can be optimised away under the library's -ffast-math
+    /// flags (the pattern used in structured/products.hpp).
+    static bool finite(float x) {
+        return (std::bit_cast<std::uint32_t>(x) & 0x7f800000u) != 0x7f800000u;
+    }
+    void validate() const {
+        if (n_paths <= 0)
+            throw std::invalid_argument("SimConfig: n_paths must be positive");
+        if (n_steps <= 0)
+            throw std::invalid_argument("SimConfig: n_steps must be positive");
+        if (!finite(T) || T <= 0.0f)
+            throw std::invalid_argument("SimConfig: T must be finite and positive");
+        if (!finite(initial_spot) || initial_spot <= 0.0f)
+            throw std::invalid_argument("SimConfig: initial_spot must be finite and positive");
+        if (!finite(risk_free_rate))
+            throw std::invalid_argument("SimConfig: risk_free_rate must be finite");
+        if (n_threads < 0)
+            throw std::invalid_argument("SimConfig: n_threads must not be negative");
+        if (compaction_threshold < 0)
+            throw std::invalid_argument("SimConfig: compaction_threshold must not be negative");
+    }
 
     [[nodiscard]] float dt()              const { return T / static_cast<float>(n_steps); }
     [[nodiscard]] float discount_factor() const { return std::exp(-risk_free_rate * T); }
