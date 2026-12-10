@@ -26,6 +26,7 @@
 #include "products.hpp"
 #include "engine_scalar.hpp"
 #include "../core/simd_compat.hpp"
+#include "../core/block_termination.hpp"
 #include "../core/vector_moments.hpp"
 #include "../rng/philox.hpp"
 #include "../compaction/strategies.hpp"
@@ -419,6 +420,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
     std::vector<std::vector<float>> coupon_rate(Q, std::vector<float>(S));
     std::vector<std::vector<float>> autocall(Q, std::vector<float>(S));
     std::vector<std::vector<bool>> has_autocall(Q, std::vector<bool>(S));
+    bool has_early_call = false;
     for (std::size_t q = 0; q < Q; ++q) {
         if constexpr (Extended) extensions.push_back(detail_simd::phoenix_extensions(terms[q]));
         inv_ref0[q] = deterministic == 0 ? 1.0f : detail_simd::f(1.0 / terms[q].reference_spots[0]);
@@ -431,6 +433,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             coupon_rate[q][k]    = detail_simd::f(terms[q].coupon_rates[k]);
             autocall[q][k]       = detail_simd::f(terms[q].autocall_barriers[k]);
             has_autocall[q][k]   = terms[q].autocall_barriers[k] > 0.0;
+            has_early_call |= k + 1 < S && has_autocall[q][k];
             if (deterministic >= 0) {
                 const double ratio = fixed_spots[k] / terms[q].reference_spots[deterministic];
                 fixed[q][k] = {detail_simd::f(ratio), ratio >= terms[q].coupon_barriers[k],
@@ -460,6 +463,8 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
         std::vector<FloatV> pv(Q, FloatV(0.0f));
         std::vector<FloatV> accrued(Q, FloatV(0.0f));
         std::vector<MaskV> done(Q, MaskV(false));
+        // Tracks quotes that have completed in every valid lane of a block.
+        BlockQuoteTermination<MaskV> quote_termination(has_early_call ? Q : 0);
         std::size_t blocks = 0, tail = 0;
 
         for (std::size_t base = first; base < last; ) {
@@ -473,6 +478,10 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             std::fill(accrued.begin(), accrued.end(), FloatV(0.0f));
             std::fill(done.begin(), done.end(), MaskV(false));
 
+            // Only a product with an observation before maturity can exit early.
+            const bool track = has_early_call;
+            if (track) quote_termination.reset(valid);
+
             for (std::size_t k = 0; k < S; ++k) {
                 FloatV n0 = rng.next_normal();   // cos component (cached sin is next)
                 FloatV n1 = rng.next_normal();   // sin component of the same pair
@@ -480,6 +489,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
                                     drift0[k], drift1[k], diff0[k], diff1[k])) { invalid[g] = 1; break; }
 
                 for (std::size_t q = 0; q < Q; ++q) {
+                    if (track && quote_termination.finished(q)) continue;
                     FloatV ratio0 = deterministic == 0 ? FloatV(1.0f) : s0 * FloatV(inv_ref0[q]);
                     FloatV ratio1 = deterministic == 1 ? FloatV(1.0f) : s1 * FloatV(inv_ref1[q]);
                     if (detail_simd::invalid_positive(ratio0, valid) || detail_simd::invalid_positive(ratio1, valid)) invalid[g] = 1;
@@ -500,7 +510,9 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
                             meets(&FixedObservation::downside, downside[q]), memory[q],
                             has_autocall[q][k], k + 1 == S, notional[q], coupon_rate[q][k],
                             df_obs[k], valid, Extended ? &extensions[q] : nullptr, k, pv[q], accrued[q], done[q])) invalid[g] = 1;
+                    if (track && k + 1 < S && has_autocall[q][k]) quote_termination.retire(q, done[q]);
                 }
+                if (track && quote_termination.all_finished()) break;
             }
 
             for (const auto& value : pv)

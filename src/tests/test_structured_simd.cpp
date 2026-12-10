@@ -1,4 +1,5 @@
 #include <simd_mc/simd_mc.hpp>
+#include <simd_mc/core/block_termination.hpp>
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -24,6 +25,41 @@ static PhoenixTerms phoenix_terms(std::vector<double> autocall) {
 }
 
 int main() {
+    // Empty and sparse masks include no obligations from invalid tail lanes.
+    using simd_mc::MaskV;
+    MaskV valid(false), done(false);
+    assert(simd_mc::BlockTermination<MaskV>(valid).finished(done));
+    valid[0] = true;
+    assert(!simd_mc::BlockTermination<MaskV>(valid).finished(done));
+    done[0] = true;
+    assert(simd_mc::BlockTermination<MaskV>(valid).finished(done));
+    if (simd_mc::FloatV::size() > 1) {
+        valid[simd_mc::FloatV::size() - 1] = true;
+        assert(!simd_mc::BlockTermination<MaskV>(valid).finished(done));
+        done[simd_mc::FloatV::size() - 1] = true;
+        assert(simd_mc::BlockTermination<MaskV>(valid).finished(done));
+    }
+
+    simd_mc::BlockQuoteTermination<MaskV> no_quotes(0);
+    no_quotes.reset(valid);
+    assert(no_quotes.all_finished());
+    simd_mc::BlockQuoteTermination<MaskV> tracker(2);
+    tracker.reset(valid);
+    tracker.retire(0, MaskV(false));
+    assert(!tracker.finished(0) && !tracker.all_finished());
+    tracker.retire(0, done);
+    tracker.retire(0, done); // retirement is idempotent
+    assert(tracker.finished(0) && !tracker.all_finished());
+    tracker.retire(1, done);
+    assert(tracker.finished(1) && tracker.all_finished());
+    tracker.reset(valid);
+    assert(!tracker.finished(0) && !tracker.finished(1) && !tracker.all_finished());
+    tracker.reset(MaskV(false));
+    assert(tracker.all_finished() && tracker.finished(0) && tracker.finished(1));
+    tracker.retire(0, MaskV(false));
+    tracker.retire(1, MaskV(false));
+    assert(tracker.all_finished());
+
     // ---- zero-volatility deterministic cashflows ---------------------------
     Market flat{{100, 100}, {0, 0}, {0, 0}, {{1, 0}, {0, 1}}, 0.05};
 
@@ -37,6 +73,81 @@ int main() {
     assert(ph_small[0].mean == ph[0].mean);
     assert(ph_small[0].std_error == 0.0);
 
+
+    // Quotes finish at different observations. Paid coupons must survive both
+    // per-quote skipping and the block exit after the final call. Include a
+    // partial block and multiple independent 256-path RNG groups.
+    auto first_call = phoenix_terms({0.9, 0.9, 0.9, 0.9});
+    auto second_call = phoenix_terms({0, 0.9, 0.9, 0.9});
+    auto never_call = phoenix_terms({0, 0, 0, 0});
+    Market almost_flat = flat;
+    almost_flat.volatilities = {1e-8, 1e-8};
+    for (std::size_t count : {std::size_t(2), simd::W + 1, std::size_t(513)}) {
+        auto mixed = simd::price_phoenix(almost_flat, {first_call, second_call, never_call}, count, 42, 1);
+        const double second_expected = 2 * std::exp(-0.05 * 0.25) + 102 * std::exp(-0.05 * 0.5);
+        const double maturity_expected = 2 * std::exp(-0.05 * 0.25) + 2 * std::exp(-0.05 * 0.5) +
+                                         2 * std::exp(-0.05 * 0.75) + 102 * std::exp(-0.05);
+        assert(std::abs(mixed[0].mean - ph_expected) < 1e-3);
+        assert(std::abs(mixed[1].mean - second_expected) < 1e-3);
+        assert(std::abs(mixed[2].mean - maturity_expected) < 1e-3);
+        for (const auto& quote : mixed) assert(quote.std_error == 0.0);
+        auto early = simd::price_phoenix(almost_flat, {first_call, second_call}, count, 42, 1);
+        assert(early[0].mean == mixed[0].mean && early[1].mean == mixed[1].mean);
+        assert(early[1].difference == mixed[1].difference);
+        assert(early[1].difference_std_error == mixed[1].difference_std_error);
+    }
+
+    // An extended early call fixes both its coupon and premium at observation,
+    // even though payment is deferred and a different quote remains live.
+    auto deferred_call = first_call;
+    auto deferred_live = never_call;
+    deferred_call.payment_times = deferred_live.payment_times = {0.4, 0.6, 0.9, 1.2};
+    deferred_call.autocall_premium_rates = {0.05, 0.05, 0.05, 0.05};
+    auto deferred = simd::price_phoenix(almost_flat, {deferred_call, deferred_live}, 513, 42, 2);
+    auto deferred_single = simd::price_phoenix(almost_flat, {deferred_call}, 513, 42, 1);
+    const double deferred_expected = 107 * std::exp(-0.05 * 0.4);
+    const double deferred_live_expected = 2 * std::exp(-0.05 * 0.4) +
+        2 * std::exp(-0.05 * 0.6) + 2 * std::exp(-0.05 * 0.9) +
+        102 * std::exp(-0.05 * 1.2);
+    assert(std::abs(deferred[0].mean - deferred_expected) < 1e-3);
+    assert(std::abs(deferred[1].mean - deferred_live_expected) < 1e-3);
+    assert(deferred[0].mean == deferred_single[0].mean);
+    assert(deferred[0].std_error == 0.0 && deferred[1].std_error == 0.0);
+
+    // A still-live quote must retain its exact seeded stream and paired
+    // statistics when another quote finishes early in only some paths.
+    Market random_market{{100, 100}, {0.2, 0.2}, {0, 0}, {{1, 0.5}, {0.5, 1}}, 0.05};
+    for (std::size_t count : {simd::W + 1, std::size_t(1027)}) {
+        auto mixed = simd::price_phoenix(random_market, {first_call, never_call, never_call}, count, 71, 1);
+        auto parallel = simd::price_phoenix(random_market, {first_call, never_call, never_call}, count, 71, 4);
+        auto reference = simd::price_phoenix(random_market, {never_call}, count, 71, 1);
+        assert(mixed[1].mean == reference[0].mean);
+        assert(mixed[1].std_error == reference[0].std_error);
+        assert(mixed[2].mean == mixed[1].mean);
+        assert(mixed[2].difference == mixed[1].difference);
+        assert(mixed[2].difference_std_error == mixed[1].difference_std_error);
+        for (std::size_t q = 0; q < mixed.size(); ++q) {
+            assert(mixed[q].mean == parallel[q].mean);
+            assert(mixed[q].std_error == parallel[q].std_error);
+            assert(mixed[q].difference == parallel[q].difference);
+            assert(mixed[q].difference_std_error == parallel[q].difference_std_error);
+        }
+    }
+
+    // Once every quote has called, later unstable evolution must not be
+    // evaluated. The same paths must still be checked when a quote is live.
+    Market volatile_market{{100, 100}, {30, 30}, {0, 0}, {{1, 0}, {0, 1}}, 0};
+    auto early_terms = phoenix_terms({1e-20, 1e-20, 1e-20, 1e-20});
+    early_terms.observation_times = {0.001, 0.5, 0.75, 1};
+    early_terms.payment_times = early_terms.observation_times;
+    auto live_terms = early_terms;
+    live_terms.autocall_barriers.assign(4, 0);
+    auto completed = simd::price_phoenix(volatile_market, {early_terms}, simd::W + 1, 42, 1);
+    assert(completed.size() == 1 && completed[0].mean > 0);
+    bool live_range_error = false;
+    try { (void)simd::price_phoenix(volatile_market, {early_terms, live_terms}, simd::W + 1, 42, 1); }
+    catch (const std::overflow_error&) { live_range_error = true; }
+    assert(live_range_error);
 
     // Rainbow: best-of call, zero vol -> spot 100*exp(0.05) at maturity.
     RainbowTerms rt{.reference_spots = {100, 100}, .maturity = 1, .payment_time = 1,

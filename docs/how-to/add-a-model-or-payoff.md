@@ -129,3 +129,53 @@ that is fast and wrong. If your contract has no closed-form price, assert an
 invariant instead (knock-out plus knock-in equals the vanilla price, monotonicity
 in the barrier level, or that `paths_simulated` is exact), as
 `test_engine_invariants.cpp` does.
+
+## Skip finished structured-product quotes
+
+For a path-dependent product, a quote is finished only when no later event
+can change its value. Track that state per quote and lane, and preserve any
+cashflows already paid. `BlockTermination` checks only valid lanes, which is
+important for the last, partially filled SIMD block:
+
+```cpp
+#include <simd_mc/core/block_termination.hpp>
+
+// valid is the block's existing mask of real paths (false for padded lanes).
+simd_mc::BlockQuoteTermination<MaskV> termination(quotes.size());
+termination.reset(valid);
+std::vector<MaskV> done(quotes.size(), MaskV(false));
+
+for (auto observation : schedule) {
+    evolve_to(observation); // use the product's own path and RNG state
+    for (std::size_t q = 0; q < quotes.size(); ++q) {
+        if (termination.finished(q)) continue;
+        // Record the present value of this event's cashflows before marking
+        // called or matured lanes, including known deferred payments.
+        apply_cashflows_and_update_done(q, observation, valid, done[q]);
+        termination.retire(q, done[q]);
+    }
+    if (termination.all_finished()) break;
+}
+// Accumulate every quote's retained present value for valid lanes, including those
+// that finished early; do not add padded lanes to statistics.
+accumulate_cashflows(valid);
+```
+
+The functions and state in this sketch belong to the new product. A quote's
+`done` mask must be monotonic and include maturity where appropriate. Reset the
+tracker for each block; resetting it with an empty valid mask marks every quote
+finished. A block may stop evolving only after every
+quote is finished; if another quote remains live it still needs the same path.
+
+Establish the random stream at the block boundary before allowing early exits.
+The fixed-width structured engine derives a separate Philox stream from the
+seed and block index, so skipping future draws in one block cannot change later
+blocks. A loop sharing a sequential stream across blocks needs an equivalent
+independent stream or a fixed draw budget to preserve seeded results. Keep
+reductions in a deterministic order if results must match across worker counts.
+
+While any quote remains live, the fixed-width Phoenix engine continues to
+validate path evolution for every valid lane in the block, including lanes
+whose own quotes have completed. It skips later evolution and its validation
+only once the entire block has completed. Product authors should preserve the
+range-validation contract of their own engine when applying this pattern.
