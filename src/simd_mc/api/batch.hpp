@@ -24,7 +24,8 @@
 namespace simd_mc {
 
 /// Quotes in one batch share GBM parameters, initial spot, maturity, and
-/// discrete monitoring dates. Bridge-monitored contracts are not eligible.
+/// discrete monitoring dates. The batch engines evolve GBM log returns and
+/// convert to spot at payoff. Bridge-monitored contracts are not eligible.
 struct BatchQuote {
     barriers::Direction direction = barriers::Direction::Down;
     float barrier = 90.0f;
@@ -128,29 +129,71 @@ struct CompactStatistics {
     }
 };
 
+// Paths and barriers are measured as log returns relative to the initial spot.
+struct LogBarriers {
+    std::vector<float> levels;
+    bool has_down = false;
+    bool has_up = false;
+    float down = std::numeric_limits<float>::infinity();
+    float up = -std::numeric_limits<float>::infinity();
+
+    LogBarriers(std::span<const BatchQuote> quotes, double initial_spot) {
+        levels.reserve(quotes.size());
+        for (const auto& quote : quotes) {
+            const double level = quote.barrier;
+            const double ratio = level / initial_spot;
+            // GBM spot is positive. A zero down barrier is useful for vanilla batches.
+            const float log_level = level <= 0.0 ? -std::numeric_limits<float>::infinity()
+                : static_cast<float>(ratio >= 0.5 && ratio <= 2.0
+                    ? std::log1p((level - initial_spot) / initial_spot) : std::log(ratio));
+            levels.push_back(log_level);
+            if (quote.direction == barriers::Direction::Down) {
+                has_down = true;
+                down = std::min(down, log_level);
+            } else {
+                has_up = true;
+                up = std::max(up, log_level);
+            }
+        }
+    }
+};
+
+inline FloatV log_increment(FloatV drift, FloatV diffusion, FloatV normal) {
+#ifdef __FMA__
+    // Round each increment before adding it to the path, even under fast-math.
+    return stdx::fma(diffusion, normal, drift);
+#else
+    return drift + diffusion * normal;
+#endif
+}
+
+inline FloatV terminal_spots(FloatV log_spot, MaskV mature, float initial_spot) {
+    FloatV spot = FloatV(initial_spot) * simd_exp(log_spot);
+    // The return factor can exceed the SIMD exp range even when spot is representable.
+    const auto wide = mature && ((log_spot < FloatV(-87.0f)) || (log_spot > FloatV(88.0f)));
+    if (any_of(wide)) {
+        for (std::size_t lane = 0; lane < FloatV::size(); ++lane)
+            if (wide[lane])
+                spot[lane] = static_cast<float>(double(initial_spot) * std::exp(double(log_spot[lane])));
+    }
+    return spot;
+}
+
 inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuote> quotes,
+                                     const LogBarriers& log_barriers,
                                      std::span<const double> weights, SimConfig config,
                                      int n_paths, uint32_t seed) {
     using DoubleV = CompactStatistics::DoubleV;
-    using Register = LaneRegister<FloatV, false, false>;
     std::vector<CompactStatistics> stats(quotes.size());
     CompactStatistics portfolio;
     DoubleV counts(0.0);
     rng::Philox<FloatV> random(seed);
-    model.set_timestep(config.dt());
-    const FloatV initial(config.initial_spot);
-    bool has_down = false, has_up = false;
-    float down = std::numeric_limits<float>::infinity();
-    float up = -std::numeric_limits<float>::infinity();
-    for (const auto& q : quotes) {
-        if (q.direction == barriers::Direction::Down) { has_down = true; down = std::min(down, q.barrier); }
-        else { has_up = true; up = std::max(up, q.barrier); }
-    }
+    const FloatV drift(model.drift_per_step), diffusion(model.vol_sqrt_dt);
     const int threshold = std::clamp(config.compaction_threshold > 0
         ? config.compaction_threshold : (config.n_steps >= 128 ? 1 : 2),
         1, static_cast<int>(FloatV::size()));
-    if ((!has_down || config.initial_spot <= down) &&
-        (!has_up || config.initial_spot >= up)) {
+    if ((!log_barriers.has_down || 0.0f <= log_barriers.down) &&
+        (!log_barriers.has_up || 0.0f >= log_barriers.up)) {
         BatchResult result;
         result.quotes.resize(quotes.size());
         for (auto& quote : result.quotes)
@@ -158,15 +201,15 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
         if (!weights.empty()) result.portfolio = Statistics{n_paths, 0.0, 0.0}.result(config.discount_factor(), 0, 0);
         return result;
     }
-    Register lanes; lanes.clear();
-    lanes.needs_refill = FloatV::mask_type(true);
-    FloatV low(0.0f), high(0.0f);
+    MaskV needs_refill(true);
+    IntV steps_remaining(0);
+    FloatV log_spot(0.0f), low(0.0f), high(0.0f);
     int started = 0;
     std::int64_t live_steps = 0, issued_steps = 0;
-    while (started < n_paths || any_of(!lanes.needs_refill)) {
-        const int available = popcount(lanes.needs_refill);
+    while (started < n_paths || any_of(!needs_refill)) {
+        const int available = popcount(needs_refill);
         if (available && started < n_paths) {
-            auto refill = lanes.needs_refill;
+            auto refill = needs_refill;
             const int admitted = std::min(available, n_paths - started);
             if (admitted < available) {
                 int remaining = admitted;
@@ -175,29 +218,30 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
                 }
             }
             started += admitted;
-            stdx::where(refill, lanes.spot) = initial;
-            stdx::where(refill, low) = initial;
-            stdx::where(refill, high) = initial;
-            stdx::where(float_mask_to_int(refill), lanes.steps_remaining) = IntV(config.n_steps);
-            lanes.needs_refill = lanes.needs_refill && !refill;
+            stdx::where(refill, log_spot) = FloatV(0.0f);
+            stdx::where(refill, low) = FloatV(0.0f);
+            stdx::where(refill, high) = FloatV(0.0f);
+            stdx::where(float_mask_to_int(refill), steps_remaining) = IntV(config.n_steps);
+            needs_refill = needs_refill && !refill;
         }
-        const auto alive = !lanes.needs_refill;
+        const auto alive = !needs_refill;
         auto completed = FloatV::mask_type(false);
         if (any_of(alive)) {
             live_steps += popcount(alive);
             issued_steps += FloatV::size();
-            lanes.spot = model.evolve(lanes.spot, random.next_normal(), config.dt());
-            if (has_down) low = stdx::min(low, lanes.spot);
-            if (has_up) high = stdx::max(high, lanes.spot);
-            stdx::where(float_mask_to_int(alive), lanes.steps_remaining) -= IntV(1);
+            log_spot += log_increment(drift, diffusion, random.next_normal());
+            if (log_barriers.has_down) low = stdx::min(low, log_spot);
+            if (log_barriers.has_up) high = stdx::max(high, log_spot);
+            stdx::where(float_mask_to_int(alive), steps_remaining) -= IntV(1);
             auto still_alive = FloatV::mask_type(false);
-            if (has_down) still_alive = low > FloatV(down);
-            if (has_up) still_alive = still_alive || (high < FloatV(up));
-            completed = completed || (alive && (!still_alive || int_mask_to_float(lanes.steps_remaining == IntV(0))));
+            if (log_barriers.has_down) still_alive = low > FloatV(log_barriers.down);
+            if (log_barriers.has_up) still_alive = still_alive || (high < FloatV(log_barriers.up));
+            completed = alive && (!still_alive || int_mask_to_float(steps_remaining == IntV(0)));
         }
         if (any_of(completed)) {
-            const auto maturity = completed && int_mask_to_float(lanes.steps_remaining == IntV(0));
+            const auto maturity = completed && int_mask_to_float(steps_remaining == IntV(0));
             if (any_of(maturity)) {
+                const FloatV spot = terminal_spots(log_spot, maturity, config.initial_spot);
                 FloatV mask_values(0.0f);
                 stdx::where(maturity, mask_values) = FloatV(1.0f);
                 const auto mask = stdx::static_simd_cast<DoubleV>(mask_values) != DoubleV(0.0);
@@ -207,9 +251,9 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
                 for (std::size_t q = 0; q < quotes.size(); ++q) {
                     const auto& quote = quotes[q];
                     const auto survived = quote.direction == barriers::Direction::Down
-                        ? low > FloatV(quote.barrier) : high < FloatV(quote.barrier);
+                        ? low > FloatV(log_barriers.levels[q]) : high < FloatV(log_barriers.levels[q]);
                     const FloatV intrinsic = quote.option == payoffs::OptionType::Call
-                        ? lanes.spot - FloatV(quote.strike) : FloatV(quote.strike) - lanes.spot;
+                        ? spot - FloatV(quote.strike) : FloatV(quote.strike) - spot;
                     const FloatV payoff = select(survived, stdx::max(intrinsic, FloatV(0.0f)), FloatV(0.0f));
                     const DoubleV value = stdx::static_simd_cast<DoubleV>(payoff);
                     stats[q].add(value, mask, inverse_count);
@@ -217,12 +261,12 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
                 }
                 if (!weights.empty()) portfolio.add(portfolio_value, mask, inverse_count);
             }
-            lanes.needs_refill = lanes.needs_refill || completed;
-            const int vacant = popcount(lanes.needs_refill);
+            needs_refill = needs_refill || completed;
+            const int vacant = popcount(needs_refill);
             if (started < n_paths && vacant >= threshold && vacant < int(FloatV::size())) {
-                compact_state(!lanes.needs_refill, lanes.spot, low, high, lanes.steps_remaining);
+                compact_state(!needs_refill, log_spot, low, high, steps_remaining);
                 const FloatV positions([](auto i) { return float(i); });
-                lanes.needs_refill = positions >= FloatV(float(FloatV::size() - vacant));
+                needs_refill = positions >= FloatV(float(FloatV::size() - vacant));
             }
         }
     }
@@ -235,6 +279,7 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
 }
 
 inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quotes,
+                             const LogBarriers& log_barriers,
                              std::span<const double> weights, SimConfig config,
                              int n_paths, uint32_t seed) {
     const bool portfolio_requested = !weights.empty();
@@ -242,55 +287,44 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
     VectorStatistics portfolio;
     using DoubleV = VectorStatistics::DoubleV;
     rng::Philox<FloatV> random(seed);
-    model.set_timestep(config.dt());
-    const FloatV initial(config.initial_spot);
+    const FloatV drift(model.drift_per_step), diffusion(model.vol_sqrt_dt);
+    const FloatV initial(0.0f);
     const int width = static_cast<int>(FloatV::size());
-    bool has_down = false, has_up = false;
-    float easiest_down = std::numeric_limits<float>::infinity();
-    float easiest_up = -std::numeric_limits<float>::infinity();
-    for (const auto& quote : quotes) {
-        if (quote.direction == barriers::Direction::Down) {
-            has_down = true;
-            easiest_down = std::min(easiest_down, quote.barrier);
-        } else {
-            has_up = true;
-            easiest_up = std::max(easiest_up, quote.barrier);
-        }
-    }
     std::int64_t live_lane_steps = 0;
     std::int64_t issued_steps = 0;
 
     for (std::int64_t block = 0; block < n_paths; block += width) {
-        FloatV spot = initial;
+        FloatV log_spot = initial;
         FloatV low = initial;
         FloatV high = initial;
         auto valid = typename FloatV::mask_type(false);
         for (int lane = 0; lane < std::min<std::int64_t>(width, n_paths - block); ++lane)
             valid[lane] = true;
         auto active = typename FloatV::mask_type(false);
-        if (has_down) active = initial > FloatV(easiest_down);
-        if (has_up) active = active || (initial < FloatV(easiest_up));
+        if (log_barriers.has_down) active = initial > FloatV(log_barriers.down);
+        if (log_barriers.has_up) active = active || (initial < FloatV(log_barriers.up));
         active = active && valid;
         IntV block_live_counts(0);
         for (int step = 0; step < config.n_steps; ++step) {
             if ((step & 7) == 0 && BlockTermination<MaskV>::finished_active(active)) break;
             stdx::where(float_mask_to_int(active), block_live_counts) += IntV(1);
             ++issued_steps;
-            spot = model.evolve(spot, random.next_normal(), config.dt());
-            if (has_down) low = stdx::min(low, spot);
-            if (has_up) high = stdx::max(high, spot);
+            log_spot += log_increment(drift, diffusion, random.next_normal());
+            if (log_barriers.has_down) low = stdx::min(low, log_spot);
+            if (log_barriers.has_up) high = stdx::max(high, log_spot);
             active = typename FloatV::mask_type(false);
-            if (has_down) active = low > FloatV(easiest_down);
-            if (has_up) active = active || (high < FloatV(easiest_up));
+            if (log_barriers.has_down) active = low > FloatV(log_barriers.down);
+            if (log_barriers.has_up) active = active || (high < FloatV(log_barriers.up));
             active = active && valid;
         }
         live_lane_steps += stdx::reduce(block_live_counts);
         const auto lanes = static_cast<std::size_t>(std::min<std::int64_t>(width, n_paths - block));
+        const FloatV spot = any_of(active) ? terminal_spots(log_spot, active, config.initial_spot) : initial;
         DoubleV portfolio_payoff(0.0);
         for (std::size_t q = 0; q < quotes.size(); ++q) {
             const auto& quote = quotes[q];
             const auto survived = quote.direction == barriers::Direction::Down
-                ? low > FloatV(quote.barrier) : high < FloatV(quote.barrier);
+                ? low > FloatV(log_barriers.levels[q]) : high < FloatV(log_barriers.levels[q]);
             const FloatV intrinsic = quote.option == payoffs::OptionType::Call
                 ? spot - FloatV(quote.strike) : FloatV(quote.strike) - spot;
             const FloatV payoff = select(survived, stdx::max(intrinsic, FloatV(0.0f)), FloatV(0.0f));
@@ -338,6 +372,8 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
     BatchResult empty;
     empty.quotes.resize(quotes.size());
     if (quotes.empty()) return empty;
+    const LogBarriers log_barriers(quotes, config.initial_spot);
+    model.set_timestep(config.dt());
 
     int threads = 1;
 #ifdef _OPENMP
@@ -355,7 +391,7 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
 #pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
 #endif
     for (int chunk = 0; chunk < chunks; ++chunk) {
-        partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk)(model, quotes, weights, config,
+        partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk)(model, quotes, log_barriers, weights, config,
             base + (chunk < remainder),
             static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
     }

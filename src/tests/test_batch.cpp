@@ -8,8 +8,53 @@
 #include <span>
 #include <stdexcept>
 
+namespace {
+void test_small_steps_near_barrier() {
+    using namespace simd_mc;
+    const SimConfig config{.initial_spot = 100.0f, .n_paths = simd_width + 1,
+                           .n_steps = 4, .T = 1.0f, .risk_free_rate = 0.0f, .n_threads = 1};
+    for (const auto direction : {barriers::Direction::Down, barriers::Direction::Up}) {
+        const bool down = direction == barriers::Direction::Down;
+        const float rate = down ? -1.0e-7f : 1.0e-7f;
+        const float near = std::nextafter(config.initial_spot, down ? 0.0f : 200.0f);
+        const float far = std::nextafter(near, down ? 0.0f : 200.0f);
+        const double terminal = config.initial_spot * std::exp(double(rate));
+        assert(down ? (terminal < near && terminal > far) : (terminal > near && terminal < far));
+        const models::GBM model{.risk_free_rate = rate, .volatility = 0.0f};
+        const std::array quotes{
+            BatchQuote{.direction = direction, .barrier = config.initial_spot, .strike = 90.0f},
+            BatchQuote{.direction = direction, .barrier = near, .strike = 90.0f},
+            BatchQuote{.direction = direction, .barrier = far, .strike = 90.0f}};
+        for (const auto price_sheet : {price_batch, price_batch_compact}) {
+            const auto result = price_sheet(model, quotes, config, {});
+            assert(result.quotes[0].price == 0.0); // Initial equality knocks out.
+            assert(result.quotes[1].price == 0.0); // Four tiny moves cross the barrier.
+            assert(std::abs(result.quotes[2].price - (terminal - 90.0)) < 2e-5);
+        }
+    }
+}
+
+void test_wide_log_return() {
+    using namespace simd_mc;
+    for (const float rate : {-100.0f, 100.0f}) {
+        const SimConfig config{.initial_spot = rate > 0.0f ? 1.0e-30f : 1.0e30f,
+                               .n_paths = simd_width + 1, .n_steps = 100,
+                               .risk_free_rate = 0.0f, .n_threads = 1};
+        const models::GBM model{.risk_free_rate = rate, .volatility = 0.0f};
+        const std::array quotes{BatchQuote{.barrier = 0.0f, .strike = 0.0f}};
+        const double expected = config.initial_spot * std::exp(double(rate));
+        for (const auto price_sheet : {price_batch, price_batch_compact}) {
+            const auto result = price_sheet(model, quotes, config, {});
+            assert(std::abs(result.quotes[0].price / expected - 1.0) < 2e-5);
+        }
+    }
+}
+} // namespace
+
 int main() {
     using namespace simd_mc;
+    test_small_steps_near_barrier();
+    test_wide_log_return();
     const SimConfig config{.initial_spot = 100.0f, .n_paths = 8193,
         .n_steps = 16, .T = 1.0f, .n_threads = 4};
     const std::array quotes{
