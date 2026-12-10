@@ -79,7 +79,7 @@ SimulationResult price_impl(
                 1, static_cast<int>(V::size()))
         };
 
-        rng::Philox<V> random_engine(static_cast<uint32_t>(42u + static_cast<uint32_t>(chunk) * 1000003u));
+        rng::Philox<V> random_engine(static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
 
         auto engine = MonteCarloEngine<
             V, Model, Barrier, PayoffFn,

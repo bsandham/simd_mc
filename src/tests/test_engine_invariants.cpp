@@ -158,6 +158,28 @@ int main() {
     assert(once.paths_simulated == parallel_config.n_paths);
     assert(once.price == twice.price && once.std_error == twice.std_error);
 
+    // A user seed makes pricing reproducible on demand without changing
+    // the default stream: the default seed is 42, so an explicit 42 must
+    // reproduce the default price bit-for-bit, and another seed must move it.
+    {
+        const auto gbm = models::GBM{.volatility = .2f};
+        const auto barrier = barriers::DownAndOut{.level = 95.0f};
+        const auto payoff = payoffs::Call{.strike = 100.0f};
+        auto config = SimConfig{.n_paths = 10'003, .n_steps = 63,
+            .n_threads = 4};
+        const auto default_seed = price(gbm, barrier, payoff, config);
+        config.seed = 42;
+        const auto explicit_default = price(gbm, barrier, payoff, config);
+        assert(explicit_default.price == default_seed.price
+            && explicit_default.std_error == default_seed.std_error);
+        config.seed = 12345;
+        const auto other_seed = price(gbm, barrier, payoff, config);
+        assert(other_seed.price != default_seed.price);
+        const auto repeat = price(gbm, barrier, payoff, config);
+        assert(repeat.price == other_seed.price
+            && repeat.std_error == other_seed.std_error);
+    }
+
     SimulationResult first{.price = 9.0, .paths_simulated = 2,
         .welford_mean = 10.0, .welford_m2 = 8.0, .discount_factor = .9,
         .live_lane_steps = 2, .issued_lane_steps = 4};

@@ -357,7 +357,7 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
     for (int chunk = 0; chunk < chunks; ++chunk) {
         partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk)(model, quotes, weights, config,
             base + (chunk < remainder),
-            static_cast<uint32_t>(42u + static_cast<uint32_t>(chunk) * 1000003u));
+            static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
     }
 
     BatchResult merged;

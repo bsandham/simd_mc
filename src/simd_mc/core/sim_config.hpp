@@ -17,6 +17,7 @@ struct SimConfig {
     float risk_free_rate = 0.05f;
     int   n_threads      = 0;
     int   compaction_threshold = 0;  // 0 selects the calibrated default
+    std::uint32_t seed   = 42;  // base RNG stream; chunk c uses seed + c * 1000003
 
     /// Reject configs that would silently price nothing or divide by zero.
     /// Called by price()/price_batch() before any simulation work, so a
