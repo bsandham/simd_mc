@@ -4,6 +4,7 @@
 #include "../barriers/single_barrier.hpp"
 #include "../payoffs/european.hpp"
 #include "../rng/philox.hpp"
+#include "../core/block_termination.hpp"
 #include "../core/sim_config.hpp"
 #include "../core/vector_moments.hpp"
 #include "batch_compaction.hpp"
@@ -272,7 +273,7 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
         active = active && valid;
         IntV block_live_counts(0);
         for (int step = 0; step < config.n_steps; ++step) {
-            if ((step & 7) == 0 && none_of(active)) break;
+            if ((step & 7) == 0 && BlockTermination<MaskV>::finished_active(active)) break;
             stdx::where(float_mask_to_int(active), block_live_counts) += IntV(1);
             ++issued_steps;
             spot = model.evolve(spot, random.next_normal(), config.dt());

@@ -7,6 +7,16 @@ Prose release notes. The numerical results behind each change live in
 
 ### Changed
 
+- Eligible fixed-width SIMD Phoenix pricing skips completed quotes and ends a
+  block once every quote completes, retaining known deferred cashflows. A quote
+  that calls after the first observation can make a monthly schedule 8.6x
+  cheaper on this host; shared sheets improve by 19% to 50%, and workloads whose
+  quotes never finish change by a few percent. Product authors can reuse the
+  same rule through the
+  [block termination guide](docs/how-to/add-a-model-or-payoff.md#skip-finished-structured-product-quotes);
+  the measurements are in
+  [structured benchmark results](docs/explanation/structured-benchmarks.md#skipping-finished-quotes).
+
 - Default built-in structured pricing, spot delta, and dated Phoenix valuation
   route eligible trades through the SIMD kernels. Use `structured::scalar` for
   the double-precision reference stream.

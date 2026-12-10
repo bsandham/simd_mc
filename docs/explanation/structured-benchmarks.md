@@ -190,3 +190,73 @@ taskset -c 0 /tmp/phoenix_compact 100000 15
 g++-14 -std=c++23 -O3 -march=native -ffast-math benchmarks/quantlib_autocall.cpp -lQuantLib -o /tmp/quantlib_autocall
 taskset -c 0 /tmp/quantlib_autocall 100000 15
 ```
+
+## Skipping finished quotes
+
+The fixed-width kernel retires a quote in a block once every valid lane of that
+quote has called or matured, skips that quote's later observations, and stops
+evolving the block once every quote is retired. Product code can reuse the same
+[block termination helper](../how-to/add-a-model-or-payoff.md#skip-finished-structured-product-quotes).
+
+Measured on 2026-12-10 with GCC 14.2.0, `-O3 -mavx2 -mfma -ffast-math
+-fopenmp`, on an Intel Core i5-13420H under WSL, pinned to logical CPU 0 with one
+worker, 100,000 paths and seed 42. Both binaries were compiled from
+`benchmarks/benchmark_phoenix_finished.cpp` against two `src/` revisions: the
+parent commit and the change under test. The runner alternates the two binaries
+and reports the median of 11 runs, with one warm-up inside each run. The host was
+not isolated.
+
+Every case below uses the market, coupon memory, notional and downside barrier
+described above, with a 70% coupon barrier and an 8% annual coupon. "Quarterly"
+cases observe four times a year, for 20 dates; "monthly" cases observe 12 times a
+year, for 60 dates. The eight-sheet cases price eight quotes at once. "No exit"
+disables autocall at every observation, "250% call" sets a barrier that almost
+never triggers, "premium" adds the scheduled call premiums and buffered maturity
+principal described above, and "shared" pairs seven callable quotes with one that
+never calls.
+
+| Case | Before ms | After ms | Before / after |
+|:--|--:|--:|--:|
+| Four quarterly dates, one quote | 5.075 | 4.428 | 1.146 |
+| Four quarterly dates, no exit | 4.996 | 5.110 | 0.978 |
+| Four quarterly dates, premium | 5.000 | 4.938 | 1.013 |
+| Four quarterly dates, premium no exit | 5.008 | 5.167 | 0.969 |
+| Eight-sheet, four quarterly dates | 16.293 | 15.577 | 1.046 |
+| Eight-sheet, one quote never calls | 15.974 | 15.640 | 1.021 |
+| Monthly, 90% call | 73.393 | 8.527 | 8.607 |
+| Quarterly, 90% call | 24.394 | 12.637 | 1.930 |
+| Monthly, no exit | 71.871 | 74.334 | 0.967 |
+| Monthly, 250% call | 72.213 | 74.591 | 0.968 |
+| Quarterly, no exit | 24.495 | 24.813 | 0.987 |
+| Monthly, shared with a non-calling quote | 223.735 | 148.985 | 1.502 |
+| Quarterly, shared with a non-calling quote | 75.129 | 62.926 | 1.194 |
+
+Two different effects produce the gains. Ending a block once its only quote has
+called collapses the 60-date monthly schedule to the few dates the paths need
+(8.6x). Skipping a quote that has finished, while another quote still needs the
+paths, removes one sheet's cashflow work per remaining date and is worth 1.19x to
+1.50x on the shared sheets.
+
+Cases whose quotes almost never finish pay for a check that rarely fires; they
+were 1% to 3% slower. Repeated runs of one binary on this host spread by up to
+about 3%, so differences below 5% are not resolved by this measurement. The rule
+that decides whether the feature can apply at all is per product: a block can
+only finish early if some quote has an autocall observation before the final
+date, and a pricing call with no such observation runs the same loop without
+retirement checks.
+
+Both binaries reported bit-identical means, standard errors, paired differences
+and paired difference standard errors for every quote in every case. That is
+expected rather than incidental: every lane of a retired quote is inactive, so
+observations that are now skipped could only have added zero to the accumulated
+present value. The runner fails if any statistic differs, so a timing gain cannot
+hide a payoff change.
+
+```sh
+git worktree add /tmp/phoenix-before HEAD^       # the revision to compare against
+g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -I/tmp/phoenix-before/src \
+    benchmarks/benchmark_phoenix_finished.cpp -o /tmp/pf-before
+g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc \
+    benchmarks/benchmark_phoenix_finished.cpp -o /tmp/pf-after
+python3 benchmarks/compare_phoenix_finished.py /tmp/pf-before /tmp/pf-after 0 100000 11
+```

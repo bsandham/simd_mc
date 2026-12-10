@@ -3,6 +3,7 @@
 
 // core
 #include "core/simd_compat.hpp"
+#include "core/block_termination.hpp"
 #include "core/lane_register.hpp"
 #include "core/sim_config.hpp"
 
