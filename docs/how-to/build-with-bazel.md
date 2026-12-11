@@ -5,14 +5,14 @@ needs no code generation, so a second build system costs two small files. If you
 project is already Bazel-based, you can depend on `simd_mc` without shelling out
 to CMake for a header-only dependency.
 
-Verified on Bazel 9.3.3 / GCC 14 (Linux x86-64): `bazel test //...` runs the
+Verified on Bazel 9.3.3 / GCC 14 (Linux x86-64): the command below runs the
 native test suites, including the Sobol RNG tests.
 
 ## Files
 
 | File | Purpose |
 |:--|:--|
-| `MODULE.bazel` | module name, `rules_cc`, and a pinned Sobol archive from GitHub |
+| `MODULE.bazel` | module name, `rules_cc`, and the Sobol module dependency |
 | `BUILD.bazel` | `cc_library` for the headers, `cc_binary` for the demo, one `cc_test` per suite |
 | `.bazelrc` | the compiler flags, mirroring the CMake interface target |
 | `.bazelversion` | pins the Bazel version so CI and contributors agree |
@@ -20,11 +20,12 @@ native test suites, including the Sobol RNG tests.
 ## Commands
 
 ```bash
-bazel build //:main
-bazel test //...
+# Use a Sobol checkout or the source archive from a Sobol release.
+bazel test //... --override_module=simd_mc_sobol=/path/to/sobol
+bazel build //:main --override_module=simd_mc_sobol=/path/to/sobol
 ```
 
-`bazel run //:main` works too — it is the same demo binary as `build/main`.
+`bazel run //:main` with the same override works too — it is the same demo binary as `build/main`.
 
 ## Why the flags live in `.bazelrc`
 
@@ -56,8 +57,16 @@ git_override(
 ```
 
 then depend on `@simd_mc//:simd_mc`. The `includes = ["src"]` attribute makes
-`#include <simd_mc/simd_mc.hpp>` resolve without extra include paths. Bazel fetches the pinned Sobol headers
-for downstream builds too.
+`#include <simd_mc/simd_mc.hpp>` resolve without extra include paths. Until Sobol is available in a Bazel registry, supply it from your root module:
+
+```python
+local_path_override(
+    module_name = "simd_mc_sobol",
+    path = "/path/to/sobol",
+)
+```
+
+The override can point to a checkout or an extracted release source archive.
 
 `-march=native` is part of the flag set. If you ship binaries built with this
 module to other machines, override it in your own `.bazelrc` — the portable

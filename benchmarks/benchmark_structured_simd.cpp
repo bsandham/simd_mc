@@ -12,7 +12,7 @@
 //     number is always labelled with what produced it.
 //
 // Compile and run:
-//   g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/benchmark_structured_simd.cpp -o /tmp/bsimd
+//   g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -I"$CMAKE_PREFIX_PATH/include" benchmarks/benchmark_structured_simd.cpp -o /tmp/bsimd
 //   /tmp/bsimd [paths] [repeats] [workers]
 //
 // It also verifies the two engines agree statistically, so a timing run that

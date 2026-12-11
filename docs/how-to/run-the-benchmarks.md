@@ -4,6 +4,8 @@ Five benchmark binaries ship with the repository. All of them print a
 human-readable summary and, where relevant, write CSV alongside it. Build them
 with the normal CMake flow:
 
+Install [Sobol](https://github.com/bsandham/sobol#install-and-consume) and set `CMAKE_PREFIX_PATH` to its installation prefix if needed.
+
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j

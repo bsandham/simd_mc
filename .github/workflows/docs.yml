@@ -23,6 +23,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: bsandham/sobol
+          path: build/sobol-src
+
+      - name: Install Sobol
+        run: |
+          cmake -S build/sobol-src -B build/sobol-build
+          cmake --install build/sobol-build --prefix "$RUNNER_TEMP/sobol"
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sobol" >> "$GITHUB_ENV"
+
       - name: Install uv
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh

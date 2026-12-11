@@ -5,6 +5,8 @@ here needs a CLA or a committee.
 
 ## Build and test
 
+Install [Sobol](https://github.com/bsandham/sobol#install-and-consume) and set `CMAKE_PREFIX_PATH` to its installation prefix if needed.
+
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
@@ -27,7 +29,7 @@ right answer. So after touching anything in `src/simd_mc/core/` or
 `src/simd_mc/compaction/`, check the generated assembly:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -I"$CMAKE_PREFIX_PATH/include" src/main.cpp -o main.s
 grep -c "call.*expf" main.s    # 0
 grep -c "call.*logf" main.s    # 0
 ```

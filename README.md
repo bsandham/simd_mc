@@ -10,8 +10,8 @@
 The barrier API uses stream-compacting `std::experimental::simd`. Structured
 pricing automatically uses SIMD for eligible two-asset sheets, with a general
 scalar shared-path engine for other supported cases.
-The header-only build fetches [bsandham/sobol](https://github.com/bsandham/sobol)
-from GitHub at a pinned commit. OpenMP is optional.
+This header-only library uses the [Sobol CMake package](https://github.com/bsandham/sobol#install-and-consume).
+OpenMP is optional.
 
 A knock-out barrier option dies the moment its path touches the barrier — but in a
 SIMD Monte Carlo that dead path keeps occupying its lane. At a barrier 5% below spot
@@ -25,6 +25,14 @@ after:   [LIVE] [LIVE] [LIVE] [LIVE] [NEW]  [NEW]  [NEW]  [NEW]
 ```
 
 ## Quick start
+
+Install Sobol from its [release archive](https://github.com/bsandham/sobol/releases)
+or from its source checkout. If you use a custom installation prefix, point CMake
+at it before configuring this project:
+
+```bash
+export CMAKE_PREFIX_PATH=/path/to/sobol-prefix
+```
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -46,8 +54,7 @@ auto result = simd_mc::price(
 ```
 
 Requirements: GCC 11+ (libstdc++ is the only implementation of
-`std::experimental::simd`), `-std=c++23`, x86-64. Bazel users: `bazel test //...`,
-see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-bazel/).
+`std::experimental::simd`), `-std=c++23`, x86-64. Bazel users, see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-bazel/).
 
 SIMD sampling stratifies paths within each issued vector. Reported standard
 errors are pathwise estimates. See [sampling and numerics](docs/explanation/architecture.md#sampling).
@@ -65,7 +72,8 @@ target_link_libraries(your_target PRIVATE simd_mc::simd_mc)
 ```
 
 Set `CMAKE_PREFIX_PATH` to the install prefix when configuring the consumer.
-The install includes the Sobol headers. The installed target requires C++23
+Include the Sobol prefix too if installed separately. The exported target finds
+Sobol transitively, requires C++23
 and propagates OpenMP when it was found and
 enabled during installation (`SIMD_MC_ENABLE_OPENMP=OFF` disables it).
 

@@ -1,6 +1,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
+find_dependency(simd_mc_sobol CONFIG)
 if(@SIMD_MC_PACKAGE_USES_OPENMP@)
     find_dependency(OpenMP COMPONENTS CXX)
 endif()

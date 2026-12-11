@@ -12,6 +12,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: bsandham/sobol
+          path: build/sobol-src
+
+      - name: Install Sobol
+        run: |
+          cmake -S build/sobol-src -B build/sobol-build
+          cmake --install build/sobol-build --prefix "$RUNNER_TEMP/sobol"
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sobol" >> "$GITHUB_ENV"
+
       - name: Install Ninja
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
 
@@ -23,6 +34,31 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+      - name: Consume installed package
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/simd_mc"
+          mkdir "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          cat > CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.25)
+          project(consumer LANGUAGES CXX)
+          find_package(simd_mc CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE simd_mc::simd_mc)
+          EOF
+          cat > main.cpp <<'EOF'
+          #include <simd_mc/simd_mc.hpp>
+          int main() {
+              auto config = simd_mc::SimConfig{.n_paths = 32, .n_steps = 8, .n_threads = 1};
+              auto result = simd_mc::price(simd_mc::models::GBM{}, simd_mc::barriers::DownAndOut{80.0f},
+                                           simd_mc::payoffs::Call{100.0f}, config);
+              return result.paths_simulated == config.n_paths ? 0 : 1;
+          }
+          EOF
+          cmake -S . -B build -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/simd_mc;$CMAKE_PREFIX_PATH"
+          cmake --build build
+          ./build/consumer
 
       - name: Check the Compiler Explorer examples still compile
         run: |
@@ -38,7 +74,7 @@ jobs:
 
       - name: Verify the vectorised structured engine is scalar-libm-free
         run: |
-          g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+          g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -I"$CMAKE_PREFIX_PATH/include" \
             examples/structured_simd.cpp -o /tmp/structured_simd.s
           for sym in expf logf sinf cosf; do
             n=$(grep -c "call.*$sym" /tmp/structured_simd.s || true)
@@ -53,7 +89,7 @@ jobs:
 
       - name: Verify packed Sobol digital shifts on AVX-512
         run: |
-          g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+          g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -I"$CMAKE_PREFIX_PATH/include" \
             -x c++ -S -o /tmp/sobol.s - <<'CPP'
           #include <simd_mc/rng/sobol.hpp>
           simd_mc::FloatV one_uniform(simd_mc::rng::Sobol<simd_mc::FloatV>& rng) {
@@ -68,6 +104,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/checkout@v4
+        with:
+          repository: bsandham/sobol
+          path: build/sobol-src
+
       - name: Install bazelisk
         run: |
           mkdir -p "$HOME/.local/bin"
@@ -77,4 +118,4 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Test
-        run: bazelisk test //... --test_output=errors
+        run: bazelisk test //... --test_output=errors --override_module=simd_mc_sobol=build/sobol-src

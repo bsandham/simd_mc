@@ -20,7 +20,7 @@ it. And the harness **fails** (exit code 2) if the two engines disagree beyond
 five combined standard errors, so a timing run cannot hide a broken kernel.
 
 ```
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -I"$CMAKE_PREFIX_PATH/include" \
     benchmarks/benchmark_structured_simd.cpp -o /tmp/bsimd
 /tmp/bsimd                # 100k paths, 25 repeats
 /tmp/bsimd 400000 30 4    # 400k paths, 30 repeats, 4 workers

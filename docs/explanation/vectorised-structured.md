@@ -54,7 +54,7 @@ vectorised and assembly-verified:
 ## Assembly evidence
 
 ```
-g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src examples/structured_simd.cpp -o /tmp/structured_simd.s
+g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -I"$CMAKE_PREFIX_PATH/include" examples/structured_simd.cpp -o /tmp/structured_simd.s
 grep -c "call.*expf" /tmp/structured_simd.s    # 0
 grep -c "call.*logf" /tmp/structured_simd.s    # 0
 grep -c "call.*sinf" /tmp/structured_simd.s    # 0

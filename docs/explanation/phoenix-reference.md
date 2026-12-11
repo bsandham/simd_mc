@@ -44,7 +44,7 @@ Reproduce from the repository root (the C++ program prints several rows; use
 `phoenix,8,shared`):
 
 ```sh
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -I"$CMAKE_PREFIX_PATH/include" benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
 /tmp/structured_benchmark 100000 1
 python -m pip install QuantLib==1.44
 python benchmarks/quantlib_phoenix.py 100000 42

@@ -1,4 +1,4 @@
-// g++ -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/current_comparison.cpp -o /tmp/current_comparison
+// g++ -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -I"$CMAKE_PREFIX_PATH/include" benchmarks/current_comparison.cpp -o /tmp/current_comparison
 // taskset -c <cpu> /tmp/current_comparison 100000 30
 #include <simd_mc/simd_mc.hpp>
 #include <algorithm>

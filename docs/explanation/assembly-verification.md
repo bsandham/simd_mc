@@ -5,7 +5,7 @@ every vectorisation claim the README makes and the command that checks it. Run
 them yourself; they take seconds.
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -I"$CMAKE_PREFIX_PATH/include" src/main.cpp -o main.s
 
 grep -c "call.*expf" main.s    # expect 0
 grep -c "call.*logf" main.s    # expect 0
@@ -68,7 +68,7 @@ instructions can satisfy them, and scalar lane loops need not call libm. Inspect
 the relevant function bodies when changing validation or accumulation:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src examples/structured_simd.cpp -o /tmp/structured_simd.s
+g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -I"$CMAKE_PREFIX_PATH/include" examples/structured_simd.cpp -o /tmp/structured_simd.s
 grep -c "call.*expf" /tmp/structured_simd.s    # 0
 grep -c "call.*logf" /tmp/structured_simd.s    # 0
 grep -c "call.*sinf" /tmp/structured_simd.s    # 0
@@ -83,7 +83,7 @@ To inspect just the digital shift and uniform conversion, compile a wrapper
 around one draw and inspect the generated function:
 
 ```bash
-g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -I"$CMAKE_PREFIX_PATH/include" \
     -x c++ -S -o /tmp/sobol.s - <<'CPP'
 #include <simd_mc/rng/sobol.hpp>
 simd_mc::FloatV one_uniform(simd_mc::rng::Sobol<simd_mc::FloatV>& rng) {
@@ -159,7 +159,7 @@ So the link shows the same work from the compiler's side, where the evidence is 
 report line, and the explicit-SIMD kernels are covered the other way:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -I"$CMAKE_PREFIX_PATH/include" src/main.cpp -o main.s
 grep -c "call.*expf" main.s    # 0
 ```
 

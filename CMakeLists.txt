@@ -3,15 +3,7 @@ project(simd_mc LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-include(FetchContent)
-
-# Populate the header-only dependency without building its tests and benchmarks.
-FetchContent_Declare(simd_mc_sobol
-    URL https://codeload.github.com/bsandham/sobol/tar.gz/4cc3a6de7bc88302db8f9c9742ffd68b28e9bb5c
-    URL_HASH SHA256=602f43b76b146e6ce2e8af8667605f94d4e6ae4157298e50568dcbf6877088ca
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    SOURCE_SUBDIR src)
-FetchContent_MakeAvailable(simd_mc_sobol)
+find_package(simd_mc_sobol CONFIG REQUIRED)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(simd_mc INTERFACE)
 add_library(simd_mc::simd_mc ALIAS simd_mc)
 target_compile_features(simd_mc INTERFACE cxx_std_23)
+target_link_libraries(simd_mc INTERFACE simd_mc_sobol::simd_mc_sobol)
 option(SIMD_MC_ENABLE_OPENMP "Enable OpenMP pricing workers" ON)
 set(SIMD_MC_PACKAGE_USES_OPENMP OFF)
 if(SIMD_MC_ENABLE_OPENMP)
@@ -30,17 +23,13 @@ if(SIMD_MC_ENABLE_OPENMP)
 endif()
 target_include_directories(simd_mc INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
-    $<BUILD_INTERFACE:${simd_mc_sobol_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_options(simd_mc INTERFACE
     $<BUILD_INTERFACE:-O3;-march=native;-ffast-math;-Wall;-Wextra;-Wpedantic;-std=c++23>
 )
 
 install(TARGETS simd_mc EXPORT simd_mcTargets)
-install(DIRECTORY src/simd_mc "${simd_mc_sobol_SOURCE_DIR}/src/sobol"
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES "${simd_mc_sobol_SOURCE_DIR}/LICENSE"
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/simd_mc/sobol")
+install(DIRECTORY src/simd_mc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT simd_mcTargets NAMESPACE simd_mc::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
 configure_package_config_file(cmake/simd_mcConfig.cmake.in
@@ -113,28 +102,28 @@ add_test(NAME sobol_rng COMMAND test_sobol)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
     add_executable(test_engine_invariants_sse2 src/tests/test_engine_invariants.cpp)
-    target_include_directories(test_engine_invariants_sse2 PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${simd_mc_sobol_SOURCE_DIR}/src")
+    target_include_directories(test_engine_invariants_sse2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_engine_invariants_sse2 PRIVATE simd_mc_sobol::simd_mc_sobol)
     target_compile_options(test_engine_invariants_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME engine_invariants_sse2 COMMAND test_engine_invariants_sse2)
     add_executable(test_batch_sse2 src/tests/test_batch.cpp)
-    target_include_directories(test_batch_sse2 PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${simd_mc_sobol_SOURCE_DIR}/src")
+    target_include_directories(test_batch_sse2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_batch_sse2 PRIVATE simd_mc_sobol::simd_mc_sobol)
     target_compile_options(test_batch_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME batch_pricing_sse2 COMMAND test_batch_sse2)
     add_executable(test_sobol_sse2 src/tests/test_sobol.cpp)
-    target_include_directories(test_sobol_sse2 PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${simd_mc_sobol_SOURCE_DIR}/src")
+    target_include_directories(test_sobol_sse2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_sobol_sse2 PRIVATE simd_mc_sobol::simd_mc_sobol)
     target_compile_options(test_sobol_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME sobol_rng_sse2 COMMAND test_sobol_sse2)
     add_executable(test_american_sse2 src/tests/test_american.cpp)
-    target_include_directories(test_american_sse2 PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${simd_mc_sobol_SOURCE_DIR}/src")
+    target_include_directories(test_american_sse2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_american_sse2 PRIVATE simd_mc_sobol::simd_mc_sobol)
     target_compile_options(test_american_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME american_lattice_sse2 COMMAND test_american_sse2)
     add_executable(test_structured_simd_sse2 src/tests/test_structured_simd.cpp)
-    target_include_directories(test_structured_simd_sse2 PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src" "${simd_mc_sobol_SOURCE_DIR}/src")
+    target_include_directories(test_structured_simd_sse2 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_structured_simd_sse2 PRIVATE simd_mc_sobol::simd_mc_sobol)
     target_compile_options(test_structured_simd_sse2 PRIVATE -O3 -march=x86-64 -ffast-math -UNDEBUG)
     add_test(NAME structured_simd_sse2 COMMAND test_structured_simd_sse2)
 endif()
@@ -150,26 +139,27 @@ endforeach()
 # would pass unnoticed.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
+    set(SOBOL_INCLUDE_FLAGS "-I$<JOIN:$<TARGET_PROPERTY:simd_mc_sobol::simd_mc_sobol,INTERFACE_INCLUDE_DIRECTORIES>,;-I>")
     add_test(NAME american_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -c
-        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" -I "${simd_mc_sobol_SOURCE_DIR}/src"
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SOBOL_INCLUDE_FLAGS}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_american.cpp"
-        -o "${CMAKE_CURRENT_BINARY_DIR}/american_avx512_compile.o")
+        -o "${CMAKE_CURRENT_BINARY_DIR}/american_avx512_compile.o" COMMAND_EXPAND_LISTS)
     add_test(NAME batch_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -ffast-math -c
-        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" -I "${simd_mc_sobol_SOURCE_DIR}/src"
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SOBOL_INCLUDE_FLAGS}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_batch.cpp"
-        -o "${CMAKE_CURRENT_BINARY_DIR}/batch_avx512_compile.o")
+        -o "${CMAKE_CURRENT_BINARY_DIR}/batch_avx512_compile.o" COMMAND_EXPAND_LISTS)
     add_test(NAME structured_avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -ffast-math -c
-        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" -I "${simd_mc_sobol_SOURCE_DIR}/src"
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SOBOL_INCLUDE_FLAGS}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_structured_simd.cpp"
-        -o "${CMAKE_CURRENT_BINARY_DIR}/structured_avx512_compile.o")
+        -o "${CMAKE_CURRENT_BINARY_DIR}/structured_avx512_compile.o" COMMAND_EXPAND_LISTS)
     add_test(NAME avx512_compile COMMAND "${CMAKE_CXX_COMPILER}"
         -std=c++23 -O3 -march=skylake-avx512 -c
-        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" -I "${simd_mc_sobol_SOURCE_DIR}/src"
+        -I "${CMAKE_CURRENT_SOURCE_DIR}/src" "${SOBOL_INCLUDE_FLAGS}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/test_engine_invariants.cpp"
-        -o "${CMAKE_CURRENT_BINARY_DIR}/avx512_compile.o")
+        -o "${CMAKE_CURRENT_BINARY_DIR}/avx512_compile.o" COMMAND_EXPAND_LISTS)
 endif()
 
 add_executable(test_lifecycle src/tests/test_lifecycle.cpp)
