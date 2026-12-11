@@ -92,7 +92,7 @@ Run the commands sequentially on an otherwise idle machine. The Python package
 is the official QuantLib distribution; the scripts do not require NumPy.
 
 ```sh
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
 /tmp/structured_benchmark 100000 30
 python -m pip install QuantLib==1.44
 python benchmarks/quantlib_rainbow.py 100000 30
@@ -140,7 +140,7 @@ checks all quotes within five combined standard errors. This is a statistical
 sanity check on one seed, not a proof of correctness.
 
 ```sh
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
 taskset -c 0 /tmp/phoenix_compact 100000 15
 ```
 
@@ -185,7 +185,7 @@ corresponding QuantLib-path estimate. To reproduce the native timings and
 estimates, install the QuantLib development headers and library, then run:
 
 ```sh
-g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
+g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
 taskset -c 0 /tmp/phoenix_compact 100000 15
 g++-14 -std=c++23 -O3 -march=native -ffast-math benchmarks/quantlib_autocall.cpp -lQuantLib -o /tmp/quantlib_autocall
 taskset -c 0 /tmp/quantlib_autocall 100000 15
@@ -256,7 +256,7 @@ hide a payoff change.
 git worktree add /tmp/phoenix-before HEAD^       # the revision to compare against
 g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -I/tmp/phoenix-before/src \
     benchmarks/benchmark_phoenix_finished.cpp -o /tmp/pf-before
-g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc \
+g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
     benchmarks/benchmark_phoenix_finished.cpp -o /tmp/pf-after
 python3 benchmarks/compare_phoenix_finished.py /tmp/pf-before /tmp/pf-after 0 100000 11
 ```

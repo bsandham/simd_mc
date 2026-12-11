@@ -27,7 +27,7 @@ right answer. So after touching anything in `src/simd_mc/core/` or
 `src/simd_mc/compaction/`, check the generated assembly:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
 grep -c "call.*expf" main.s    # 0
 grep -c "call.*logf" main.s    # 0
 ```
@@ -41,14 +41,14 @@ If you add a new claim to the README or the docs, add the command that verifies 
 width lacks an implementation, add one or fail the build — never fall back to a
 per-lane loop. A silent fallback is the same bug as a de-vectorised kernel, just
 written on purpose: it compiles, it is correct, and it is eight times slower with
-no signal. Every supported width therefore has its own code, selected with
-`if constexpr` and guarded by a `static_assert` that fires when one is missing:
+no signal. The Sobol digital shift uses the same native SIMD operations at
+each supported width:
 
-| Vector width | ISA | Example: Philox 32×32→64 |
+| Vector width | ISA | Sobol digital shift |
 |--:|:--|:--|
-| 4 floats | SSE2 (x86-64 baseline) | `pmuludq` + 2 unpack + 2 shuffle |
-| 8 floats | AVX2 | `vpmuludq` + `vpblendd` |
-| 16 floats | AVX-512 | `vpmuludq` on `zmm` + mask blend |
+| 4 floats | SSE2 (x86-64 baseline) | packed XOR on XMM |
+| 8 floats | AVX2 | packed XOR on YMM |
+| 16 floats | AVX-512 | packed XOR on ZMM |
 
 Two exceptions, both narrow: scalar code is allowed where it *is* the
 specification (the double-precision reference engine in
@@ -59,7 +59,7 @@ rather than per path or per step.
 Note that `-fsyntax-only` does **not** catch an intrinsic used above its ISA
 baseline — that failure comes from `always_inline` during code generation. Use
 `-c` when checking a new ISA, which is what the `avx512_compile` and
-`philox_rng_sse2` tests do.
+`sobol_rng_sse2` tests do.
 
 ## Changing behaviour
 

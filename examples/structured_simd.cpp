@@ -5,7 +5,7 @@
 // Compile and check the generated assembly for vector operations and the
 // absence of scalar libm calls:
 //
-//   g++ -std=c++23 -O3 -march=native -S -Isrc examples/structured_simd.cpp -o /tmp/structured_simd.s
+//   g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src examples/structured_simd.cpp -o /tmp/structured_simd.s
 //   grep -c "call.*expf" /tmp/structured_simd.s    # expect 0
 //   grep -c "call.*logf" /tmp/structured_simd.s    # expect 0
 //   grep -c "call.*sinf" /tmp/structured_simd.s    # expect 0
@@ -15,7 +15,7 @@
 //
 // The reference values (QuantLib Stulz 15.51853, Black-Scholes 10.45058) and
 // the scalar engine's splitmix64 stream are quoted for comparison; this engine
-// uses Philox, so its means are statistically equivalent but not bitwise equal.
+// uses digitally shifted Sobol draws. Compare the means statistically.
 
 #include <simd_mc/structured/engine_simd.hpp>
 #include <cstdio>

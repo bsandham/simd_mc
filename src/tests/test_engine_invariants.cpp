@@ -4,7 +4,6 @@
 #endif
 #include <cassert>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -12,18 +11,6 @@
 #include <utility>
 
 using namespace simd_mc;
-
-static uint32_t scalar_hash(uint64_t counter, uint32_t key) {
-    uint32_t lo = uint32_t(counter), hi = uint32_t(counter >> 32);
-    for (int round = 0; round < 10; ++round) {
-        uint64_t product = uint64_t(lo) * 0xD2511F53u;
-        uint32_t next_lo = uint32_t(product >> 32) ^ hi ^ key;
-        hi = uint32_t(product);
-        lo = next_lo;
-        key += 0x9E3779B9u;
-    }
-    return lo;
-}
 
 struct CountingRng {
     int* normals;
@@ -191,26 +178,6 @@ int main() {
     assert(std::abs(merged.price - 13.5) < 1e-12);
     assert(std::abs(merged.welford_m2 - 116.0) < 1e-12);
     assert(std::abs(merged.lane_utilisation - 10.0 / 12.0) < 1e-12);
-
-    // The SIMD round and counter carry must agree with scalar Philox, and the
-    // uint32 -> (0,1) conversion must match the documented mantissa trick:
-    // keep the high 23 bits, force the low bit so the result is strictly
-    // positive, OR them into the mantissa of 1.0f and subtract one.
-    for (uint64_t start : {0ull, 0xfffffffcull, 0x12345678fffffff9ull}) {
-        rng::Philox<FloatV> rng(123456789u);
-        rng.counter_ = start;
-        for (int batch = 0; batch < 8; ++batch) {
-            auto actual = rng.next_uniform();
-            for (std::size_t lane = 0; lane < FloatV::size(); ++lane) {
-                const uint32_t bits = scalar_hash(start + batch * FloatV::size() + lane,
-                                                  123456789u);
-                const uint32_t mantissa = ((bits >> 9) | 1u) | 0x3F800000u;
-                const float expected = std::bit_cast<float>(mantissa) - 1.0f;
-                assert(actual[lane] == expected);
-                assert(actual[lane] > 0.0f && actual[lane] < 1.0f);
-            }
-        }
-    }
 
     if constexpr (FloatV::size() == 4) {
         for (unsigned bits = 0; bits < 16; ++bits) {

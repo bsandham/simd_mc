@@ -79,7 +79,7 @@ callgrind_annotate --inclusive=no --auto=yes /tmp/single.cg > /tmp/single.txt
 callgrind_annotate --inclusive=no --auto=yes /tmp/batch.cg > /tmp/batch.txt
 ```
 
-The actual run used an extracted Valgrind 3.22.0 binary with `VALGRIND_LIB` set to its matching `libexec/valgrind` directory. Profiling an updated tree uses the same commands with `-Isrc` in place of the baseline include path. Native timings must use a separately compiled binary without Callgrind and should be run when the machine is idle; Valgrind timings are not native timings.
+The actual run used an extracted Valgrind 3.22.0 binary with `VALGRIND_LIB` set to its matching `libexec/valgrind` directory. Profiling an updated tree uses the same commands with `-Isrc -Ibuild/_deps/simd_mc_sobol-src/src` in place of the baseline include path. Native timings must use a separately compiled binary without Callgrind and should be run when the machine is idle; Valgrind timings are not native timings.
 
 ## Native elapsed time
 
@@ -87,7 +87,7 @@ A separate uninstrumented process timing on the same machine used 100,000 paths 
 
 ```sh
 g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -I/tmp/simd_profile_head/src /tmp/simd_profile_cases.cpp -o /tmp/simd_baseline_head_cases
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc /tmp/simd_profile_cases.cpp -o /tmp/simd_native_final
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src /tmp/simd_profile_cases.cpp -o /tmp/simd_native_final
 python3 - <<'PYTIME'
 import statistics
 import subprocess

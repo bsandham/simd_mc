@@ -3,7 +3,7 @@
 #include "../models/gbm.hpp"
 #include "../barriers/single_barrier.hpp"
 #include "../payoffs/european.hpp"
-#include "../rng/philox.hpp"
+#include "../rng/sobol.hpp"
 #include "../core/block_termination.hpp"
 #include "../core/sim_config.hpp"
 #include "../core/vector_moments.hpp"
@@ -162,6 +162,11 @@ inline FloatV log_increment(FloatV drift, FloatV diffusion, FloatV normal) {
 #ifdef __FMA__
     // Round each increment before adding it to the path, even under fast-math.
     return stdx::fma(diffusion, normal, drift);
+#elif __has_builtin(__builtin_assoc_barrier)
+    // GCC's reassociation barrier takes a compiler vector type.
+    using Native = float __attribute__((vector_size(sizeof(FloatV))));
+    const auto increment = __builtin_bit_cast(Native, drift + diffusion * normal);
+    return __builtin_bit_cast(FloatV, __builtin_assoc_barrier(increment));
 #else
     return drift + diffusion * normal;
 #endif
@@ -187,7 +192,7 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
     std::vector<CompactStatistics> stats(quotes.size());
     CompactStatistics portfolio;
     DoubleV counts(0.0);
-    rng::Philox<FloatV> random(seed);
+    rng::Sobol<FloatV> random(seed);
     const FloatV drift(model.drift_per_step), diffusion(model.vol_sqrt_dt);
     const int threshold = std::clamp(config.compaction_threshold > 0
         ? config.compaction_threshold : (config.n_steps >= 128 ? 1 : 2),
@@ -286,7 +291,7 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
     std::vector<VectorStatistics> stats(quotes.size());
     VectorStatistics portfolio;
     using DoubleV = VectorStatistics::DoubleV;
-    rng::Philox<FloatV> random(seed);
+    rng::Sobol<FloatV> random(seed);
     const FloatV drift(model.drift_per_step), diffusion(model.vol_sqrt_dt);
     const FloatV initial(0.0f);
     const int width = static_cast<int>(FloatV::size());

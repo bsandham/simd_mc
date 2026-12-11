@@ -6,13 +6,13 @@ project is already Bazel-based, you can depend on `simd_mc` without shelling out
 to CMake for a header-only dependency.
 
 Verified on Bazel 9.3.3 / GCC 14 (Linux x86-64): `bazel test //...` runs the
-same five test binaries CMake runs.
+native test suites, including the Sobol RNG tests.
 
 ## Files
 
 | File | Purpose |
 |:--|:--|
-| `MODULE.bazel` | module name plus a `rules_cc` dependency |
+| `MODULE.bazel` | module name, `rules_cc`, and a pinned Sobol archive from GitHub |
 | `BUILD.bazel` | `cc_library` for the headers, `cc_binary` for the demo, one `cc_test` per suite |
 | `.bazelrc` | the compiler flags, mirroring the CMake interface target |
 | `.bazelversion` | pins the Bazel version so CI and contributors agree |
@@ -56,7 +56,8 @@ git_override(
 ```
 
 then depend on `@simd_mc//:simd_mc`. The `includes = ["src"]` attribute makes
-`#include <simd_mc/simd_mc.hpp>` resolve without extra include paths.
+`#include <simd_mc/simd_mc.hpp>` resolve without extra include paths. Bazel fetches the pinned Sobol headers
+for downstream builds too.
 
 `-march=native` is part of the flag set. If you ship binaries built with this
 module to other machines, override it in your own `.bazelrc` — the portable
@@ -67,5 +68,5 @@ compaction fallback is selected automatically when `VCOMPRESSPS` is unavailable.
 The benchmark binaries and `benchmark_sustained` exist only in the CMake build.
 They are developer tools, not part of the library contract, and adding them to
 `BUILD.bazel` would mean duplicating CMake-only behaviour (Windows affinity
-probing) for no user benefit. `bazel build //:main` plus the five tests is the
+probing) for no user benefit. `bazel build //:main` plus `bazel test //...` is the
 supported Bazel surface.

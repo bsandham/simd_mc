@@ -7,12 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 MRDOCS="${MRDOCS:-mrdocs}"
-DB=build/compile_commands.json
-
-if [ ! -f "$DB" ]; then
-    echo "==> generating $DB"
-    cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
-fi
+echo "==> configuring build/compile_commands.json"
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null
 
 if command -v "$MRDOCS" >/dev/null 2>&1; then
     echo "==> mrdocs: C++ reference -> docs/api"

@@ -24,7 +24,7 @@ Reproduce from the repository root:
 python3 -m venv /tmp/simd_mc_bench_venv
 /tmp/simd_mc_bench_venv/bin/pip install FinancePy==1.1.2 scipy==1.16.3
 /tmp/simd_mc_bench_venv/bin/python benchmarks/financepy_rainbow.py 100000 30
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
 /tmp/structured_benchmark 100000 30
 ```
 

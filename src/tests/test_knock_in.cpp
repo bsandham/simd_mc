@@ -69,7 +69,7 @@ int main() {
     const double noisy_vanilla = detail::knock_in_vanilla(models::GBM{}, payoffs::Call{}, noisy_cfg);
     assert(std::abs(negative.price - (noisy_vanilla - noisy_ko.price)) < 1e-12);
     // This checks negative samples when present without assuming a particular
-    // first Philox lane across SIMD widths.
+    // first Sobol lane across SIMD widths.
     auto bridge = price_knock_in(model, barriers::DownAndOutBridge{.level = 90.f, .vol = .2f}, payoff, cfg);
     auto bridge_ko = price(model, barriers::DownAndOutBridge{.level = 90.f, .vol = .2f}, payoff, cfg);
     assert(std::abs(bridge.price + bridge_ko.price - vanilla) < 0.00002);

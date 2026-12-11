@@ -38,7 +38,7 @@ jobs:
 
       - name: Verify the vectorised structured engine is scalar-libm-free
         run: |
-          g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc \
+          g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
             examples/structured_simd.cpp -o /tmp/structured_simd.s
           for sym in expf logf sinf cosf; do
             n=$(grep -c "call.*$sym" /tmp/structured_simd.s || true)
@@ -50,16 +50,17 @@ jobs:
             echo "$op: $n"
             test "$n" -gt 0
           done
-          # AVX-512 Philox widening multiply must stay vectorised on zmm, not
-          # fall back to the portable per-lane loop. Compiling is enough: no
-          # AVX-512 hardware is needed to read the assembly.
-          g++ -std=c++23 -O3 -march=skylake-avx512 -ffast-math -S -Isrc \
-            examples/structured_simd.cpp -o /tmp/structured_simd_512.s
-          total=$(grep -c "vpmuludq" /tmp/structured_simd_512.s || true)
-          packed=$(grep -c "vpmuludq.*zmm" /tmp/structured_simd_512.s || true)
-          echo "vpmuludq total: $total, on zmm: $packed"
-          test "$total" -gt 0
-          test "$total" -eq "$packed"
+
+      - name: Verify packed Sobol digital shifts on AVX-512
+        run: |
+          g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+            -x c++ -S -o /tmp/sobol.s - <<'CPP'
+          #include <simd_mc/rng/sobol.hpp>
+          simd_mc::FloatV one_uniform(simd_mc::rng::Sobol<simd_mc::FloatV>& rng) {
+              return rng.next_uniform();
+          }
+          CPP
+          sed -n '/^_Z11one_uniform/,/^[[:space:]]*\.size/p' /tmp/sobol.s | grep -E 'vpxord.*zmm'
 
   bazel:
     name: Bazel

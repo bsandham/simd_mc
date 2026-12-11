@@ -78,7 +78,7 @@ Reproduce from the repository root (install QuantLib 1.44 in the Python
 environment; choose an available CPU):
 
 ```sh
-g++ -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc benchmarks/current_comparison.cpp -o /tmp/current_comparison
+g++ -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/current_comparison.cpp -o /tmp/current_comparison
 taskset -c 0 /tmp/current_comparison 100000 30
 taskset -c 0 python benchmarks/quantlib_rainbow.py 100000 30
 taskset -c 0 python benchmarks/quantlib_phoenix.py 100000 42

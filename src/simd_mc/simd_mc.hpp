@@ -28,7 +28,7 @@
 #include "compaction/strategies.hpp"
 
 // RNG
-#include "rng/philox.hpp"
+#include "rng/sobol.hpp"
 
 // engine
 #include "engine/monte_carlo_engine.hpp"

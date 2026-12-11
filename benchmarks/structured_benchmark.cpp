@@ -1,4 +1,4 @@
-// Reproduce with: g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
+// Reproduce with: g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/structured_benchmark.cpp -o /tmp/structured_benchmark
 #include <simd_mc/structured/engine.hpp>
 #include <simd_mc/structured/products.hpp>
 #include <algorithm>

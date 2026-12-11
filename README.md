@@ -10,7 +10,8 @@
 The barrier API uses stream-compacting `std::experimental::simd`. Structured
 pricing automatically uses SIMD for eligible two-asset sheets, with a general
 scalar shared-path engine for other supported cases.
-Header-only, no dependencies beyond a C++23 standard library and optionally OpenMP.
+The header-only build fetches [bsandham/sobol](https://github.com/bsandham/sobol)
+from GitHub at a pinned commit. OpenMP is optional.
 
 A knock-out barrier option dies the moment its path touches the barrier — but in a
 SIMD Monte Carlo that dead path keeps occupying its lane. At a barrier 5% below spot
@@ -48,6 +49,9 @@ Requirements: GCC 11+ (libstdc++ is the only implementation of
 `std::experimental::simd`), `-std=c++23`, x86-64. Bazel users: `bazel test //...`,
 see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-bazel/).
 
+SIMD sampling stratifies paths within each issued vector. Reported standard
+errors are pathwise estimates. See [sampling and numerics](docs/explanation/architecture.md#sampling).
+
 To install the headers and consume them from another CMake project:
 
 ```bash
@@ -61,7 +65,8 @@ target_link_libraries(your_target PRIVATE simd_mc::simd_mc)
 ```
 
 Set `CMAKE_PREFIX_PATH` to the install prefix when configuring the consumer.
-The installed target requires C++23 and propagates OpenMP when it was found and
+The install includes the Sobol headers. The installed target requires C++23
+and propagates OpenMP when it was found and
 enabled during installation (`SIMD_MC_ENABLE_OPENMP=OFF` disables it).
 
 A double knock-out uses `barriers::DoubleKnockOut{80.0f, 120.0f}`
@@ -110,7 +115,7 @@ random-stream details.
 ## Why believe the numbers
 
 - **[Assembly-verified kernels.](https://bsandham.github.io/simd_mc/explanation/assembly-verification/)**
-  Vectorised `exp`, `log`, `sincos`, Philox, the SIMD step counter and the compaction
+  Vectorised `exp`, `log`, `sincos`, Sobol draws, the SIMD step counter and the compaction
   paths are checked against generated assembly — no `call expf` survives. Every claim
   comes with the `grep` that checks it.
 - **Validated against closed form.** Vanilla against Black-Scholes, barriers against the
@@ -125,7 +130,7 @@ random-stream details.
 | Feature | Verified in assembly |
 |:--|:--:|
 | `exp()` / `log()` / `sincos()` minimax polynomials | yes |
-| Philox-2x32-10 vectorised RNG | `vpmuludq` + `vpxord` |
+| Digitally shifted Sobol draws | packed XOR and mantissa conversion |
 | AVX-512 `VCOMPRESSPS`, AVX2 lane permutations and SSE2 numeric shuffles | yes |
 | SIMD step counter (`IntV`) | `vpcmpd` + masked `vpsubd` |
 | Brownian bridge as a compile-time toggle | `if constexpr`, compiles to nothing |

@@ -9,6 +9,7 @@ cc_library(
     hdrs = glob(["src/simd_mc/**/*.hpp"]),
     includes = ["src"],
     linkopts = ["-fopenmp"],
+    deps = ["@simd_mc_sobol//:simd_mc_sobol"],
     visibility = ["//visibility:public"],
 )
 
@@ -39,6 +40,7 @@ cc_binary(
     "conditional",
     "engine_invariants",
     "knock_in",
+    "sobol",
     "vanilla",
     "structured",
     "structured_simd",

@@ -30,7 +30,7 @@ Use `scalar::price` and `scalar::spot_delta` for the double-precision reference 
 
 `simd::price_phoenix` and `simd::price_rainbow` accept vectors of the respective
 terms; `simd::spot_delta` accepts either terms type. SIMD uses single-precision
-paths and Philox random numbers, while the general scalar API uses double
+paths and digitally shifted Sobol draws, while the general scalar API uses double
 precision and a different stream. SIMD results are deterministic across worker
 counts but need not match scalar results for the same seed. SIMD prices require
 two assets and a shared schedule, and reject inputs and results outside their

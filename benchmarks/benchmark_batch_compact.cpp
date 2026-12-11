@@ -1,4 +1,4 @@
-// g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc benchmarks/benchmark_batch_compact.cpp -o /tmp/batch_compact
+// g++-14 -std=c++23 -O3 -mavx2 -mfma -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/benchmark_batch_compact.cpp -o /tmp/batch_compact
 // OMP_NUM_THREADS=1 taskset -c <allowed-cpu> /tmp/batch_compact [paths] [repeats]
 #include <simd_mc/simd_mc.hpp>
 #include <algorithm>

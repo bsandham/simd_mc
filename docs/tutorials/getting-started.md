@@ -63,10 +63,10 @@ auto result = simd_mc::price(
     });
 ```
 
-Compile it directly if you do not want CMake:
+To compile directly, use the Sobol headers fetched by the CMake configure step above:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -I src your_file.cpp -o your_file -lm
+g++ -std=c++23 -O3 -march=native -fopenmp -I src -Ibuild/_deps/simd_mc_sobol-src/src your_file.cpp -o your_file -lm
 ```
 
 What comes back:
@@ -82,7 +82,7 @@ What comes back:
 ## Check that it is actually vectorised
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src your_file.cpp -o your_file.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src your_file.cpp -o your_file.s
 grep -c "call.*expf" your_file.s    # 0
 grep -c "call.*logf" your_file.s    # 0
 ```

@@ -16,8 +16,8 @@ Phoenix cases, not every contract or model. See [vectorised structured
 pricing](explanation/vectorised-structured.md) and the [current
 comparison](explanation/current-comparison.md) for scope, measurements and caveats.
 
-Header-only, no dependencies beyond a C++23 standard library and (optionally)
-OpenMP. [Install the CMake package](tutorials/getting-started.md#install) for use
+The header-only build fetches [bsandham/sobol](https://github.com/bsandham/sobol)
+from GitHub. OpenMP is optional. [Install the CMake package](tutorials/getting-started.md#install) for use
 from another project.
 
 ```cpp
@@ -58,7 +58,7 @@ auto result = simd_mc::price(
 
 Everything here is reproducible from this repository; nothing is a vendor claim.
 
-- **Assembly-verified kernels.** Vectorised `exp`, `log`, `sincos`, Philox, the
+- **Assembly-verified kernels.** Vectorised `exp`, `log`, `sincos`, Sobol draws, the
   step counter and the compaction path are checked against generated assembly,
   with the `grep` commands in the docs. No `call expf` survives.
 - **Numerics validated against closed form.** Vanilla prices against

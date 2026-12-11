@@ -20,7 +20,7 @@ it. And the harness **fails** (exit code 2) if the two engines disagree beyond
 five combined standard errors, so a timing run cannot hide a broken kernel.
 
 ```
-g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc \
+g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
     benchmarks/benchmark_structured_simd.cpp -o /tmp/bsimd
 /tmp/bsimd                # 100k paths, 25 repeats
 /tmp/bsimd 400000 30 4    # 400k paths, 30 repeats, 4 workers
@@ -76,7 +76,7 @@ paths, seed 42. Both engines price all eight on shared paths. The scalar engine
 is `structured::scalar::price`, the vectorised engine is `simd::price_phoenix` /
 `simd::price_rainbow`.
 
-The engines use different RNG streams (splitmix64 versus Philox), so equal seeds
+The engines use different RNG streams (SplitMix64 and digitally shifted Sobol), so equal seeds
 do not imply equal paths; the agreement check is statistical, not bitwise.
 Repeated identical results within one engine are bitwise reproducible for any
 worker count — that is asserted by `test_structured_simd`, not by the benchmark.

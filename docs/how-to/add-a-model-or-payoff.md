@@ -168,7 +168,7 @@ finished. A block may stop evolving only after every
 quote is finished; if another quote remains live it still needs the same path.
 
 Establish the random stream at the block boundary before allowing early exits.
-The fixed-width structured engine derives a separate Philox stream from the
+The fixed-width structured engine derives a separate Sobol stream from the
 seed and block index, so skipping future draws in one block cannot change later
 blocks. A loop sharing a sequential stream across blocks needs an equivalent
 independent stream or a fixed draw budget to preserve seeded results. Keep

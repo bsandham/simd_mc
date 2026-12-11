@@ -8,7 +8,7 @@
 #include "../engine/monte_carlo_engine.hpp"
 #include "../refill/policies.hpp"
 #include "../compaction/strategies.hpp"
-#include "../rng/philox.hpp"
+#include "../rng/sobol.hpp"
 #include "../models/gbm.hpp"
 #include "../barriers/single_barrier.hpp"
 #include "../payoffs/european.hpp"
@@ -79,13 +79,13 @@ SimulationResult price_impl(
                 1, static_cast<int>(V::size()))
         };
 
-        rng::Philox<V> random_engine(static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
+        rng::Sobol<V> random_engine(static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
 
         auto engine = MonteCarloEngine<
             V, Model, Barrier, PayoffFn,
             refill::AntitheticPreferred,
             compaction::Adaptive,
-            rng::Philox<V>,
+            rng::Sobol<V>,
             ConditionalFinalStep,
             false,
             false

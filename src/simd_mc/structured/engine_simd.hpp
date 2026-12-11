@@ -5,8 +5,8 @@
 /// scalar engine evolves one path at a time with double precision, this
 /// prototype evolves FloatV = std::experimental::native_simd<float> lanes at
 /// once — one SIMD lane per path — using the same hand-rolled kernels the
-/// barrier engine uses (simd_exp / simd_log / simd_sincos in core/simd_compat.hpp
-/// and the vectorised Philox in rng/philox.hpp).
+/// barrier engine uses (simd_exp in core/simd_compat.hpp and the shifted Sobol
+/// draws in rng/sobol.hpp).
 ///
 /// Nesting: SIMD across paths within a worker, OpenMP across groups of paths.
 /// A group accumulates its blocks sequentially, so the reduction tree is
@@ -19,16 +19,15 @@
 ///   * all products in one call must share one observation/payment schedule
 ///     (the scalar engine permits heterogeneous schedules via a union grid);
 ///   * single-precision path evolution, double SIMD moments, long-double group merge;
-///   * Philox-2x32-10 RNG, so equal seeds do NOT reproduce the scalar engine's
-///     splitmix64 stream. Results are seed-deterministic but numerically differ
-///     from engine.hpp and must be compared statistically, not bitwise.
+///   * seeded, digitally shifted Sobol draws. Compare results with the scalar
+///     engine statistically.
 
 #include "products.hpp"
 #include "engine_scalar.hpp"
 #include "../core/simd_compat.hpp"
 #include "../core/block_termination.hpp"
 #include "../core/vector_moments.hpp"
-#include "../rng/philox.hpp"
+#include "../rng/sobol.hpp"
 #include "../compaction/strategies.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -147,12 +146,10 @@ inline bool evolve(FloatV& s0, FloatV& s1, FloatV n0, FloatV n1, MaskV valid,
 
 // A block draws from its own stream so that results do not depend on how blocks
 // are distributed across workers.
-inline rng::Philox<FloatV> block_rng(std::uint64_t seed, std::size_t block) {
+inline rng::Sobol<FloatV> block_rng(std::uint64_t seed, std::size_t block) {
     const std::uint64_t h = simd_mc::structured::detail::mix(
         seed ^ (static_cast<std::uint64_t>(block) * 0x9E3779B97F4A7C15ULL));
-    rng::Philox<FloatV> engine(static_cast<std::uint32_t>(h));
-    engine.counter_ = h >> 32;
-    return engine;
+    return rng::Sobol<FloatV>(h);
 }
 
 // Merge per-group accumulators in group order. Deterministic by construction.
@@ -483,8 +480,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             if (track) quote_termination.reset(valid);
 
             for (std::size_t k = 0; k < S; ++k) {
-                FloatV n0 = rng.next_normal();   // cos component (cached sin is next)
-                FloatV n1 = rng.next_normal();   // sin component of the same pair
+                const auto [n0, n1] = rng.next_normal_pair();
                 if (!detail_simd::evolve(s0, s1, n0, n1, valid, l00, l10, l11,
                                     drift0[k], drift1[k], diff0[k], diff1[k])) { invalid[g] = 1; break; }
 
@@ -628,8 +624,7 @@ inline std::vector<QuoteResult> price_phoenix_compact_impl(const Market& market,
                 const std::size_t lanes = std::min(W, n-base);
                 const MaskV valid = detail_simd::live_lanes(lanes);
                 FloatV s0(&a[0][base], stdx::element_aligned), s1(&a[1][base], stdx::element_aligned);
-                FloatV n0 = rng.next_normal();
-                FloatV n1 = rng.next_normal();
+                const auto [n0, n1] = rng.next_normal_pair();
                 if (!detail_simd::evolve(s0, s1, n0, n1, valid,
                         l00, l10, l11, drift0[k], drift1[k], diff0[k], diff1[k]))
                     throw detail_simd::EvolutionRangeError("SIMD evolution or payoff outside float range");
@@ -770,8 +765,7 @@ inline std::vector<QuoteResult> price_rainbow(const Market& market,
             FloatV s0 = FloatV(spot0);
             FloatV s1 = FloatV(spot1);
 
-            FloatV n0 = rng.next_normal();
-            FloatV n1 = rng.next_normal();
+            const auto [n0, n1] = rng.next_normal_pair();
             if (!detail_simd::evolve(s0, s1, n0, n1, valid, l00, l10, l11, drift0, drift1, diff0, diff1)) { invalid[g] = 1; break; }
 
             for (std::size_t q = 0; q < Q; ++q) {

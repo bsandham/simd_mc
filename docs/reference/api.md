@@ -224,7 +224,7 @@ namespace simd_mc::barriers    { enum class Direction; struct SingleBarrier; str
 namespace simd_mc::payoffs     { enum class OptionType; struct European; }
 namespace simd_mc::refill      { struct Independent; struct AntitheticPreferred; }
 namespace simd_mc::compaction  { struct EveryStep; struct Adaptive; }
-namespace simd_mc::rng         { struct Philox; }
+namespace simd_mc::rng         { template <typename V> class Sobol; }
 ```
 
 | Alias | Equivalent |

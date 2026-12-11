@@ -61,11 +61,11 @@ on the GPU. *GPGPU Workshop*, 2007.
 Warp-level compaction for rendering: the GPU analogue of the dead-lane problem
 and the oldest statement of the compaction remedy.
 
-**[SAL11]** J. Salmon et al. Parallel random numbers: as easy as 1, 2, 3. *SC11*,
-2011.
+**[JK08]** S. Joe and F. Y. Kuo. Constructing Sobol sequences with better
+two-dimensional projections. *SIAM Journal on Scientific Computing*, 2008.
 
-Counter-based RNG. `rng::Philox` is a Philox-2x32-10 implementation: counter and
-key in, register of normals out, no sequential state to serialise across lanes.
+The [Sobol dependency](https://github.com/bsandham/sobol) uses their direction
+numbers to construct the points used by the SIMD pricers.
 
 ## Reference prices
 

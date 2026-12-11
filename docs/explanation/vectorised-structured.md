@@ -3,8 +3,8 @@
 `engine.hpp` evolves one shared path at a time with double precision; it is the
 reference implementation. `engine_simd.hpp` is the fast path: `simd::price_phoenix`
 and `simd::price_rainbow` evolve `std::experimental::native_simd<float>` lanes —
-one SIMD lane per path — reusing the same hand-rolled `simd_exp`, `simd_log`,
-`simd_sincos` and vectorised Philox kernels as the barrier engine.
+one SIMD lane per path — reusing the same hand-rolled `simd_exp` and digitally shifted Sobol draws as the
+barrier engine.
 
 Include either `<simd_mc/simd_mc.hpp>` or `<simd_mc/structured/engine_simd.hpp>`.
 
@@ -23,7 +23,7 @@ The path evolution, validation, payoff and per-lane statistics use SIMD:
 
 | Work | Expression |
 |:--|:--|
-| Box-Muller normals | `Philox<FloatV>::next_normal()` (vectorised `vpmuludq` + `vpxord`) |
+| Box-Muller normals | `Sobol<FloatV>::next_normal_pair()` |
 | Correlated GBM step | `spot *= simd_exp(drift + diff * (L @ normal))` — `vfmadd`, polynomial `exp` |
 | Worst/best performance | `stdx::min` / `stdx::max` — `vminps` / `vmaxps` |
 | Coupon / autocall / downside | masked `select` — `vcmpps` into `k`-registers + `vblend` |
@@ -48,14 +48,13 @@ vectorised and assembly-verified:
 - all products in one call share one observation/payment schedule (rainbow
   additionally shares maturity and payment time);
 - `float` path evolution, double SIMD Welford and lane reduction, long-double group merge;
-- Philox-2x32-10 RNG — deterministic for a fixed seed, but **not** bitwise
-  identical to the scalar engine's splitmix64 stream, so comparisons between the
-  two are statistical.
+- digitally shifted Sobol draws, deterministic for a fixed seed. The scalar
+  engine uses SplitMix64, so comparisons between the engines are statistical.
 
 ## Assembly evidence
 
 ```
-g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/structured_simd.s
+g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src examples/structured_simd.cpp -o /tmp/structured_simd.s
 grep -c "call.*expf" /tmp/structured_simd.s    # 0
 grep -c "call.*logf" /tmp/structured_simd.s    # 0
 grep -c "call.*sinf" /tmp/structured_simd.s    # 0
@@ -66,22 +65,9 @@ grep -c "vmaxps"     /tmp/structured_simd.s    # > 0
 grep -c "vpxor"      /tmp/structured_simd.s    # > 0
 ```
 
-On the AVX2 build (GCC 13.3, `-O3 -march=native -ffast-math`) this produced 59
-`vfmadd`, 6 `vminps`, 6 `vmaxps`, 123 `vpxor`, 80 `vpmuludq` and no scalar
-`expf`/`logf`/`sinf`/`cosf`. Double `std::exp` / `std::sqrt` are used
-in setup and `sqrtl` in the final `standard_error()`. CI re-runs these greps
-on every push. They check for selected calls and
-instructions across the whole translation unit; they cannot prove that every
-hot-loop operation is vectorised.
-
-Building the same file for AVX-512 (`-march=skylake-avx512`) produces 100
-`vpmuludq` all on `zmm` registers, confirming Philox's 16-lane widening multiply
-is vectorised rather than falling back to a scalar lane loop:
-
-```bash
-g++ -std=c++23 -O3 -march=skylake-avx512 -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/s.s
-grep -c "vpmuludq.*zmm" /tmp/s.s    # > 0, and equals the total vpmuludq count
-```
+CI runs these checks on every push. The checks cover selected instructions
+and calls in the generated translation unit. `structured_avx512_compile` in
+CTest also compiles this engine for AVX-512.
 
 ## Numerical checks
 
@@ -144,7 +130,7 @@ measurement and instruction attribution.
 The group loop is OpenMP-parallel (`workers` argument, `0` = all cores). A group
 of 256 paths accumulates its blocks sequentially, and groups are merged in index
 order, so the reduction tree depends only on the path index — never on the
-worker count. Each block also draws from its own Philox stream keyed on
+worker count. Each block also draws from its own Sobol stream keyed on
 `(seed, block)`. The result is bit-identical for **any** worker count, the same
 guarantee the scalar engine makes; `test_structured_simd` asserts it at 1, 2 and
 4 workers.
@@ -155,6 +141,3 @@ guarantee the scalar engine makes; `test_structured_simd` asserts it at 1, 2 and
   grid) are out of scope by design.
 - The cross-group merge uses scalar long-double Chan accumulation; SIMD lane
   moments are reduced within each group first.
-- Philox's 32×32→64 multiply is vectorised on both AVX2 (8 lanes) and AVX-512
-  (16 lanes, `vpmuludq` on `zmm` with a mask blend). The AVX-512 path is
-  compile-verified on hosts without AVX-512 by the `avx512_compile` CTest target.

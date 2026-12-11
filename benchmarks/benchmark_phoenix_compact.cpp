@@ -1,4 +1,4 @@
-// g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
+// g++ -std=c++23 -O3 -march=native -ffast-math -fopenmp -Isrc -Ibuild/_deps/simd_mc_sobol-src/src benchmarks/benchmark_phoenix_compact.cpp -o /tmp/phoenix_compact
 // taskset -c <allowed-cpu> /tmp/phoenix_compact [paths] [repeats]
 #include <simd_mc/simd_mc.hpp>
 #include <algorithm>

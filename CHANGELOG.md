@@ -7,6 +7,10 @@ Prose release notes. The numerical results behind each change live in
 
 ### Changed
 
+- SIMD pricing uses digitally shifted Sobol draws. CMake and Bazel fetch the
+  pinned upstream library from GitHub. The normal kernel folds the Box–Muller
+  angle directly from the Sobol coordinate. Seeded SIMD prices can change.
+
 - Eligible fixed-width SIMD Phoenix pricing skips completed quotes and ends a
   block once every quote completes, retaining known deferred cashflows. A quote
   that calls after the first observation can make a monthly schedule 8.6x
@@ -79,7 +83,7 @@ Prose release notes. The numerical results behind each change live in
 
 ### Fixed
 
-- Philox's 32-bit widening multiply now has an AVX-512 case (`vpmuludq` on `zmm`
+- The RNG's 32-bit widening multiply now has an AVX-512 case (`vpmuludq` on `zmm`
   with a mask blend) and an SSE2 case, instead of falling back to a scalar
   per-lane loop. No supported vector width is scalar any more: a width without
   an implementation fails to compile instead of degrading silently.
@@ -88,8 +92,7 @@ Prose release notes. The numerical results behind each change live in
   longer depends on how libstdc++ implements the unsigned cast.
 - `avx512_compile` now performs a real compile (`-c`) instead of
   `-fsyntax-only`, which does not diagnose an intrinsic used above its ISA
-  baseline. Added `philox_rng_sse2`, which builds and runs the RNG test at the
-  4-lane SSE2 baseline.
+  baseline. The RNG test also builds and runs at the four-lane SSE2 baseline.
 
 - Release builds defined `NDEBUG`, which turned the assertion-based test binaries into
   no-ops. Test targets now compile with `-UNDEBUG`, so `ctest` on a Release build
@@ -112,7 +115,7 @@ Prose release notes. The numerical results behind each change live in
 - Stream compaction with AVX-512 `VCOMPRESSPS`, a table-driven AVX2 permutation, and a
   portable fallback; antithetic refill of recovered lanes; adaptive compaction
   threshold.
-- Vectorised `exp`, `log`, `sincos`, Philox-2x32-10, `floor`, and a SIMD step counter.
+- Vectorised `exp`, `log`, `sincos`, random draws, `floor`, and a SIMD step counter.
 - Brownian bridge barrier correction as a compile-time policy, cutting
   discrete-monitoring error 9.1x at B=85.
 - OpenMP parallelism with Chan's parallel Welford merge.

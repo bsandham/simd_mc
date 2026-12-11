@@ -5,7 +5,7 @@ every vectorisation claim the README makes and the command that checks it. Run
 them yourself; they take seconds.
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
 
 grep -c "call.*expf" main.s    # expect 0
 grep -c "call.*logf" main.s    # expect 0
@@ -24,7 +24,7 @@ replaced the polynomial with a libm call (`-ffast-math` off, or a different
 | Vectorised `exp()`, minimax polynomial | 8x `vfmadd`, `vcvttps2dq` + `vcvtdq2ps` for range reduction, `vpslld` + bit-cast for the 2^n reconstruction |
 | Vectorised `log()`, IEEE 754 decomposition + `(m-1)/(m+1)` rational polynomial | `vpsrad` / `vpandd` / `vpord` exponent extraction, `vcvtdq2ps`, `vfmadd` chain |
 | Vectorised `sincos()`, quadrant-based minimax | `vcvttps2dq` + `vpandd` quadrant reduction, masked `vmovaps` blend |
-| Vectorised Philox-2x32-10 | `vpmuludq` + `vpxord` + `vpaddd` across the 10 rounds |
+| Digitally shifted Sobol draws | packed XOR and mantissa conversion |
 | Uniform draws skipped for discrete barriers | no uniform load on the non-bridge path (`if constexpr`) |
 | SIMD step counter | `vpcmpd` + masked `vpsubd` + `vpcmpeqd` on an `IntV` register |
 | Zero-cost bit reinterpretation | `__builtin_bit_cast` compiles to `ret` |
@@ -53,7 +53,6 @@ replaced the polynomial with a libm call (`-ffast-math` off, or a different
 | Mask logic: `alive && survived` | `kandw` | 1 | 0 |
 | Payoff: `max(S-K, 0)` | `vmaxps` | 1 | 0 |
 | Step decrement | `vpcmpd` + masked `vpsubd` + `vpcmpeqd` | 3 | 0 |
-| Philox RNG (10 Feistel rounds) | `vpmuludq` + `vpxord` + `vpaddd` | ~40 | 0 |
 | `sqrt()` | `vsqrtps` | 1 | 0 |
 | Bit reinterpretation | `__builtin_bit_cast` → `ret` | 0 | 0 |
 
@@ -69,7 +68,7 @@ instructions can satisfy them, and scalar lane loops need not call libm. Inspect
 the relevant function bodies when changing validation or accumulation:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/structured_simd.s
+g++ -std=c++23 -O3 -march=native -ffast-math -S -Isrc -Ibuild/_deps/simd_mc_sobol-src/src examples/structured_simd.cpp -o /tmp/structured_simd.s
 grep -c "call.*expf" /tmp/structured_simd.s    # 0
 grep -c "call.*logf" /tmp/structured_simd.s    # 0
 grep -c "call.*sinf" /tmp/structured_simd.s    # 0
@@ -80,25 +79,23 @@ grep -c "vmaxps"     /tmp/structured_simd.s    # > 0
 grep -c "vpxor"      /tmp/structured_simd.s    # > 0
 ```
 
-For the 16-lane AVX-512 widening multiply in Philox:
+To inspect just the digital shift and uniform conversion, compile a wrapper
+around one draw and inspect the generated function:
 
 ```bash
-g++ -std=c++23 -O3 -march=skylake-avx512 -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/s.s
-grep -c "vpmuludq.*zmm" /tmp/s.s    # equals the total vpmuludq count
-```
-
-There is no scalar fallback at any width. The 4-lane SSE2 baseline uses
-`pmuludq` with 2 unpacks and 2 shuffles rather than a per-lane loop:
-
-```bash
-g++ -std=c++23 -O3 -march=x86-64 -ffast-math -S -Isrc examples/structured_simd.cpp -o /tmp/s4.s
-sed -n '/one_uniform/,/^\\.LFE/p' /tmp/s4.s | grep -cE 'pmuludq'   # > 0
-grep -cE '\b(imul|mulq)\b' /tmp/s4.s                                 # 0 in the RNG
+g++ -std=c++23 -O3 -march=skylake-avx512 -Isrc -Ibuild/_deps/simd_mc_sobol-src/src \
+    -x c++ -S -o /tmp/sobol.s - <<'CPP'
+#include <simd_mc/rng/sobol.hpp>
+simd_mc::FloatV one_uniform(simd_mc::rng::Sobol<simd_mc::FloatV>& rng) {
+    return rng.next_uniform();
+}
+CPP
+sed -n '/^_Z11one_uniform/,/^[[:space:]]*\.size/p' /tmp/sobol.s
 ```
 
 Note that `-fsyntax-only` will **not** catch an intrinsic used above its ISA
 baseline; that diagnostic only fires during code generation. Use `-c` when
-checking a new width, which is what the `avx512_compile` and `philox_rng_sse2`
+checking a new width, which is what the `avx512_compile` and `sobol_rng_sse2`
 CTest targets do.
 
 | Structured work | Instructions |
@@ -106,7 +103,7 @@ CTest targets do.
 | Worst/best performance | `vminps` / `vmaxps` |
 | Coupon / autocall / downside masks | `vcmpps` → `k`-register + `vblend` |
 | Correlated GBM step | `vfmadd` + polynomial `exp` |
-| Philox normal pairs | `vpmuludq` + `vpxor` |
+| Sobol normal pairs | packed digital shift, folded phase polynomials, `simd_log` and `vsqrtps` |
 
 ## Keeping the claim honest
 
@@ -162,7 +159,7 @@ So the link shows the same work from the compiler's side, where the evidence is 
 report line, and the explicit-SIMD kernels are covered the other way:
 
 ```bash
-g++ -std=c++23 -O3 -march=native -fopenmp -S -I src src/main.cpp -o main.s
+g++ -std=c++23 -O3 -march=native -fopenmp -S -I src -Ibuild/_deps/simd_mc_sobol-src/src src/main.cpp -o main.s
 grep -c "call.*expf" main.s    # 0
 ```
 
