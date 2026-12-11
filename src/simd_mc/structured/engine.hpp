@@ -7,6 +7,10 @@
 namespace simd_mc::structured {
 
 namespace detail {
+// A SIMD attempt either returns Simd-labelled quotes or throws a range
+// error; every path below returns scalar::price results, which are
+// labelled Scalar — so a silent fallback to the scalar engine is visible
+// in the quote itself.
 inline std::vector<QuoteResult> dispatch_price(const Market& market, std::vector<Phoenix> products,
                                       std::size_t paths, std::uint64_t seed = 42, int workers = 0) {
     if (market.spots.size() == 2 && !products.empty()) {

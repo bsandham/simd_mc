@@ -25,11 +25,18 @@ struct Market {
     double rate = 0.0;
 };
 
+enum class EngineUsed { Scalar, Simd };
+
 struct QuoteResult {
     double mean = 0.0;
     double std_error = 0.0;
     double difference = 0.0;
     double difference_std_error = 0.0;
+    // Which engine priced this quote. Scalar is the default: the scalar
+    // engine always reports Scalar, and the dispatch fallback paths return
+    // scalar::price results unchanged, so a quote only reports Simd when
+    // the SIMD engine actually priced it.
+    EngineUsed engine = EngineUsed::Scalar;
 };
 
 namespace detail {
@@ -226,7 +233,8 @@ std::vector<QuoteResult> price(const Market& market, std::vector<Product> produc
     std::vector<QuoteResult> quotes(products.size());
     for (std::size_t q = 0; q < products.size(); ++q) {
         quotes[q] = {static_cast<double>(values[q].mean), values[q].standard_error(),
-                     static_cast<double>(diffs[q].mean), diffs[q].standard_error()};
+                     static_cast<double>(diffs[q].mean), diffs[q].standard_error(),
+                     EngineUsed::Scalar};
         const auto& quote = quotes[q];
         if (!detail::engine_finite(quote.mean) || !detail::engine_finite(quote.std_error) ||
             !detail::engine_finite(quote.difference) || !detail::engine_finite(quote.difference_std_error))

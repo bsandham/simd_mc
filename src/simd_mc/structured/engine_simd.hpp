@@ -162,7 +162,7 @@ inline std::vector<QuoteResult> reduce_groups(
         for (const auto& group : values) vm.merge(group[q]);
         for (const auto& group : diffs) dm.merge(group[q]);
         quotes[q] = {static_cast<double>(vm.mean), vm.standard_error(),
-                     static_cast<double>(dm.mean), dm.standard_error()};
+                     static_cast<double>(dm.mean), dm.standard_error(), EngineUsed::Simd};
     }
     return quotes;
 }

@@ -112,6 +112,7 @@ int main() {
     auto deterministic = scalar::price(market, std::vector{r, r}, 1025, 77, 1);
     const double expected = 100 * (std::exp(.05) - 1) * std::exp(-.05 * 1.5);
     assert(std::abs(deterministic[0].mean - expected) < 1e-10);
+    assert(deterministic[0].engine == EngineUsed::Scalar);
     assert(deterministic[1].difference == 0 && deterministic[1].difference_std_error == 0);
     market.volatilities = {.2, .3};
     auto a = price(market, std::vector{r, r}, 4097, 77, 1);
@@ -127,6 +128,7 @@ int main() {
     auto quote = price(single, std::vector{vanilla}, 100000, 19, 2);
     // Black-Scholes call price for S=K=100, r=5%, sigma=20%, T=1.
     assert(std::abs(quote[0].mean - 10.4505835721856) < 5 * quote[0].std_error);
+    assert(quote[0].engine == EngineUsed::Scalar); // single asset: no SIMD engine
     bool bad_market = false;
     single.correlation[0][0] = std::numeric_limits<double>::quiet_NaN();
     try { (void)price(single, std::vector{vanilla}, 10); }
@@ -192,13 +194,18 @@ int main() {
     auto automatic_quote = price(simd_market, std::vector{Rainbow(simd_terms)}, 1025, 19, 1).front();
     auto vector_quote = simd::price_rainbow(simd_market, std::vector{simd_terms}, 1025, 19, 1).front();
     assert(automatic_quote.mean == vector_quote.mean && automatic_quote.std_error == vector_quote.std_error);
+    assert(automatic_quote.engine == EngineUsed::Simd && vector_quote.engine == EngineUsed::Simd);
     auto typed_quote = price<Rainbow>(simd_market, std::vector{Rainbow(simd_terms)}, 1025, 19, 1).front();
     assert(typed_quote.mean == vector_quote.mean && typed_quote.std_error == vector_quote.std_error);
+    assert(typed_quote.engine == EngineUsed::Simd);
     auto large_terms = simd_terms;
     large_terms.notional = 1e100;
     auto large_auto = price(simd_market, std::vector{Rainbow(large_terms)}, 257, 19, 1).front();
     auto large_scalar = scalar::price(simd_market, std::vector{Rainbow(large_terms)}, 257, 19, 1).front();
     assert(large_auto.mean == large_scalar.mean && large_auto.std_error == large_scalar.std_error);
+    // The SIMD engine throws a range error on the huge notional, so the
+    // dispatch falls back to scalar — and the quote must say so.
+    assert(large_auto.engine == EngineUsed::Scalar && large_scalar.engine == EngineUsed::Scalar);
     bool range_rejected = false;
     try { (void)simd::price_rainbow(simd_market, std::vector{large_terms}, 257, 19, 1); }
     catch (const std::invalid_argument&) { range_rejected = true; }
@@ -233,6 +240,9 @@ int main() {
     auto phoenix_auto_quote = price(simd_market, std::vector{Phoenix(simd_phoenix)}, 1025, 19, 1).front();
     auto phoenix_simd_quote = simd::price_phoenix(simd_market, std::vector{simd_phoenix}, 1025, 19, 1).front();
     assert(phoenix_auto_quote.mean == phoenix_simd_quote.mean && phoenix_auto_quote.std_error == phoenix_simd_quote.std_error);
+    // Zero volatilities: the SIMD Phoenix path delegates to the scalar
+    // engine, so both quotes report Scalar.
+    assert(phoenix_auto_quote.engine == EngineUsed::Scalar && phoenix_simd_quote.engine == EngineUsed::Scalar);
     simd_market.spots[1] = 400;
     simd_market.rate = 0;
     auto pd = simd::spot_delta(simd_market, simd_phoenix, 0, .01, 1025);
