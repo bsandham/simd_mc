@@ -24,7 +24,30 @@ static PhoenixTerms phoenix_terms(std::vector<double> autocall) {
                         .notional = 100, .downside_barrier = 0.6, .memory = true};
 }
 
+// Feed basis vectors into the path transform. Standardised increments must
+// have unit covariance, including irregular grids and odd interval counts.
+static void check_plan(std::vector<double> times, simd::PathConstruction method) {
+    simd::detail_simd::PathPlan plan(times, method);
+    const auto n = times.size();
+    std::vector<simd::detail_simd::Shocks> shocks(n);
+    std::vector<double> cov(n*n);
+    for (std::size_t i = 0; i < n; ++i) {
+        plan.generate(shocks, [&](std::size_t j) {
+            auto z = simd::FloatV(float(i == j));
+            return std::pair{z, -z};
+        });
+        for (std::size_t j = 0; j < n; ++j) {
+            assert(shocks[j][0][0] == -shocks[j][1][0]);
+            for (std::size_t k = 0; k < n; ++k)
+                cov[j*n+k] += shocks[j][0][0] * shocks[k][0][0];
+        }
+    }
+    for (std::size_t j = 0; j < n*n; ++j)
+        assert(std::abs(cov[j] - double(j/n == j%n)) < 1e-5);
+}
+
 int main() {
+    check_plan({0.1, 0.3, 0.45, 0.5, 2.}, simd::PathConstruction::BrownianBridge);
     // Empty and sparse masks include no obligations from invalid tail lanes.
     using simd_mc::MaskV;
     MaskV valid(false), done(false);
@@ -119,6 +142,9 @@ int main() {
     Market random_market{{100, 100}, {0.2, 0.2}, {0, 0}, {{1, 0.5}, {0.5, 1}}, 0.05};
     const RainbowTerms best{.reference_spots = {100,100}, .maturity = 1, .payment_time = 1,
                             .strike = 1, .notional = 100, .best_of = true, .is_call = true};
+    auto bridge = simd::price_phoenix_net(random_market, {phoenix_terms({1, 1, 1, 1})}, 8192, 54, 2,
+        sobol::Scramble::DigitalShift, simd::PathConstruction::BrownianBridge);
+    assert(std::abs(bridge[0].mean - 101.47) < 0.3);
     for (auto mode : {sobol::Scramble::DigitalShift, sobol::Scramble::LinearMatrixShift}) {
         const auto r = simd::price_rainbow_net(random_market, {best}, 8192, 71, 1, mode);
         assert(std::abs(r.front().mean - 15.51853) < 0.05);

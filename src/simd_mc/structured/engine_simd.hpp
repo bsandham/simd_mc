@@ -23,6 +23,7 @@
 ///     engine statistically.
 
 #include "products.hpp"
+#include "path_construction.hpp"
 #include "engine_scalar.hpp"
 #include "../core/simd_compat.hpp"
 #include "../core/block_termination.hpp"
@@ -401,7 +402,8 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
                                               std::vector<PhoenixTerms> terms,
                                               std::size_t paths,
                                               std::uint64_t seed,
-                                              int workers, ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
+                                              int workers, ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift,
+                                              PathConstruction method = PathConstruction::Chronological) {
     if (terms.empty()) throw std::invalid_argument("no products");
     if (paths < 2) throw std::invalid_argument("at least two paths required");
     if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
@@ -416,6 +418,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
 
     std::optional<::sobol::PathNet> net;
     if constexpr (Indexed) net.emplace(make_net(paths, obs.size(), seed, mode));
+    const PathPlan plan(obs, method);
     const auto L = detail::factor(market);         // validated double Cholesky
     if (market.volatilities[0] == 0 && market.volatilities[1] == 0) {
         std::vector<Phoenix> products;
@@ -509,11 +512,14 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
         std::size_t blocks = 0, tail = 0;
 
         FixedDraws<Indexed> draws(net, seed, first);
+        std::vector<Shocks> increments(plan.size());
         for (std::size_t base = first; base < last; ) {
             const std::size_t lanes = std::min(W, last - base);
             const MaskV valid = detail_simd::live_lanes(lanes);
 
             draws.begin(base);
+            if constexpr (Indexed)
+                if (plan.size()) plan.generate(increments, [&](auto k) { return draws.pair(k); });
             FloatV s0 = FloatV(spot0);
             FloatV s1 = FloatV(spot1);
             std::fill(pv.begin(), pv.end(), FloatV(0.0f));
@@ -525,7 +531,11 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             if (track) quote_termination.reset(valid);
 
             for (std::size_t k = 0; k < S; ++k) {
-                const auto [n0, n1] = draws.pair(k);
+                const auto [n0, n1] = [&] {
+                    if constexpr (Indexed)
+                        if (plan.size()) return std::pair{increments[k][0], increments[k][1]};
+                    return draws.pair(k);
+                }();
                 if (!detail_simd::evolve(s0, s1, n0, n1, valid, l00, l10, l11,
                                     drift0[k], drift1[k], diff0[k], diff1[k])) { invalid[g] = 1; break; }
 
@@ -877,10 +887,11 @@ inline std::vector<QuoteResult> price_rainbow_net(const Market& market, std::vec
 /// One randomisation, two coordinates per observation. Error fields remain pathwise.
 inline std::vector<QuoteResult> price_phoenix_net(const Market& market, std::vector<PhoenixTerms> terms,
         std::size_t paths, std::uint64_t seed = 42, int workers = 0,
-        ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
+        ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift,
+        PathConstruction method = PathConstruction::Chronological) {
     const bool extended = detail_simd::has_phoenix_extensions(terms);
-    return extended ? detail_simd::price_phoenix_impl<true, true>(market, std::move(terms), paths, seed, workers, mode)
-                    : detail_simd::price_phoenix_impl<false, true>(market, std::move(terms), paths, seed, workers, mode);
+    return extended ? detail_simd::price_phoenix_impl<true, true>(market, std::move(terms), paths, seed, workers, mode, method)
+                    : detail_simd::price_phoenix_impl<false, true>(market, std::move(terms), paths, seed, workers, mode, method);
 }
 
 /// Estimate uncertainty across independently seeded nets. The callback takes
