@@ -28,6 +28,8 @@
 #include "../core/block_termination.hpp"
 #include "../core/vector_moments.hpp"
 #include "../rng/sobol.hpp"
+#include <sobol/path_net.hpp>
+#include <optional>
 #include "../compaction/strategies.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -150,6 +152,46 @@ inline rng::Sobol<FloatV> block_rng(std::uint64_t seed, std::size_t block) {
     const std::uint64_t h = simd_mc::structured::detail::mix(
         seed ^ (static_cast<std::uint64_t>(block) * 0x9E3779B97F4A7C15ULL));
     return rng::Sobol<FloatV>(h);
+}
+
+// A group starts at its global point index, regardless of worker assignment.
+// The empty option keeps the existing per-vector stream in legacy calls.
+template<bool Indexed>
+struct FixedDraws {
+    std::optional<::sobol::PathNet::Cursor> cursor;
+    rng::Sobol<FloatV> local;
+    std::uint64_t seed;
+
+    FixedDraws(const std::optional<::sobol::PathNet>& net, std::uint64_t key, std::size_t first)
+        : seed(key) {
+        if constexpr (Indexed) cursor.emplace(*net, std::uint32_t(first));
+    }
+
+    void begin(std::size_t base) {
+        if constexpr (Indexed) {
+            if (base != cursor->index()) cursor->advance_block();
+        } else {
+            local = block_rng(seed, base / W);
+        }
+    }
+
+    auto pair(std::size_t k) {
+        if constexpr (Indexed)
+            return rng::Sobol<FloatV>::transform(cursor->words(2*k), cursor->words(2*k+1));
+        else
+            return local.next_normal_pair();
+    }
+};
+
+inline ::sobol::PathNet make_net(std::size_t paths, std::size_t dates,
+                                  std::uint64_t seed, ::sobol::Scramble mode) {
+    if (paths < 2 || !std::has_single_bit(paths) || paths > (1ULL << 32))
+        throw std::invalid_argument("RQMC requires 2^m paths, 1 <= m <= 32");
+    if (dates > ::sobol::sobol_data::NUM_DIMS / 2)
+        throw std::invalid_argument("too many observation dates for Sobol");
+    if (mode != ::sobol::Scramble::DigitalShift && mode != ::sobol::Scramble::LinearMatrixShift)
+        throw std::invalid_argument("RQMC requires a randomised path net");
+    return ::sobol::PathNet(std::uint32_t(2*dates), seed, mode);
 }
 
 // Merge per-group accumulators in group order. Deterministic by construction.
@@ -354,12 +396,12 @@ struct CompletedMoments {
 // branch survives in the generated code.
 // ---------------------------------------------------------------------------
 namespace detail_simd {
-template<bool Extended>
+template<bool Extended, bool Indexed = false>
 inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
                                               std::vector<PhoenixTerms> terms,
                                               std::size_t paths,
                                               std::uint64_t seed,
-                                              int workers) {
+                                              int workers, ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
     if (terms.empty()) throw std::invalid_argument("no products");
     if (paths < 2) throw std::invalid_argument("at least two paths required");
     if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
@@ -372,6 +414,8 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
         if (terms[q].observation_times != obs || terms[q].payment_times != pay)
             throw std::invalid_argument("simd prototype requires a shared schedule");
 
+    std::optional<::sobol::PathNet> net;
+    if constexpr (Indexed) net.emplace(make_net(paths, obs.size(), seed, mode));
     const auto L = detail::factor(market);         // validated double Cholesky
     if (market.volatilities[0] == 0 && market.volatilities[1] == 0) {
         std::vector<Phoenix> products;
@@ -464,11 +508,12 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
         BlockQuoteTermination<MaskV> quote_termination(has_early_call ? Q : 0);
         std::size_t blocks = 0, tail = 0;
 
+        FixedDraws<Indexed> draws(net, seed, first);
         for (std::size_t base = first; base < last; ) {
             const std::size_t lanes = std::min(W, last - base);
             const MaskV valid = detail_simd::live_lanes(lanes);
 
-            auto rng = detail_simd::block_rng(seed, base / W);
+            draws.begin(base);
             FloatV s0 = FloatV(spot0);
             FloatV s1 = FloatV(spot1);
             std::fill(pv.begin(), pv.end(), FloatV(0.0f));
@@ -480,7 +525,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             if (track) quote_termination.reset(valid);
 
             for (std::size_t k = 0; k < S; ++k) {
-                const auto [n0, n1] = rng.next_normal_pair();
+                const auto [n0, n1] = draws.pair(k);
                 if (!detail_simd::evolve(s0, s1, n0, n1, valid, l00, l10, l11,
                                     drift0[k], drift1[k], diff0[k], diff1[k])) { invalid[g] = 1; break; }
 
@@ -696,11 +741,13 @@ inline std::vector<QuoteResult> price_phoenix_compact(const Market& market,
 
 // Rainbow: a single maturity observation, no path state beyond the payoff.
 // ---------------------------------------------------------------------------
-inline std::vector<QuoteResult> price_rainbow(const Market& market,
+namespace detail_simd {
+template<bool Indexed>
+inline std::vector<QuoteResult> price_rainbow_impl(const Market& market,
                                               std::vector<RainbowTerms> terms,
                                               std::size_t paths,
-                                              std::uint64_t seed = 42,
-                                              int workers = 0) {
+                                              std::uint64_t seed,
+                                              int workers, ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
     if (terms.empty()) throw std::invalid_argument("no products");
     if (paths < 2) throw std::invalid_argument("at least two paths required");
     if (workers < 0) throw std::invalid_argument("workers must be nonnegative");
@@ -713,6 +760,8 @@ inline std::vector<QuoteResult> price_rainbow(const Market& market,
         if (terms[q].maturity != maturity || terms[q].payment_time != payment)
             throw std::invalid_argument("simd prototype requires a shared maturity and payment time");
 
+    std::optional<::sobol::PathNet> net;
+    if constexpr (Indexed) net.emplace(make_net(paths, 1, seed, mode));
     const auto L = detail::factor(market);
     const float l00 = detail_simd::f(L[0][0]);
     const float l10 = detail_simd::f(L[1][0]);
@@ -757,15 +806,16 @@ inline std::vector<QuoteResult> price_rainbow(const Market& market,
         std::vector<FloatV> pv(Q, FloatV(0.0f));
         std::size_t blocks = 0, tail = 0;
 
+        FixedDraws<Indexed> draws(net, seed, first);
         for (std::size_t base = first; base < last; ) {
             const std::size_t lanes = std::min(W, last - base);
             const MaskV valid = detail_simd::live_lanes(lanes);
 
-            auto rng = detail_simd::block_rng(seed, base / W);
+            draws.begin(base);
             FloatV s0 = FloatV(spot0);
             FloatV s1 = FloatV(spot1);
 
-            const auto [n0, n1] = rng.next_normal_pair();
+            const auto [n0, n1] = draws.pair(0);
             if (!detail_simd::evolve(s0, s1, n0, n1, valid, l00, l10, l11, drift0, drift1, diff0, diff1)) { invalid[g] = 1; break; }
 
             for (std::size_t q = 0; q < Q; ++q) {
@@ -808,6 +858,29 @@ inline std::vector<QuoteResult> price_rainbow(const Market& market,
             !detail::engine_finite(q.difference) || !detail::engine_finite(q.difference_std_error))
             throw std::overflow_error("quote statistics overflow");
     return result;
+}
+
+} // namespace detail_simd
+
+inline std::vector<QuoteResult> price_rainbow(const Market& market, std::vector<RainbowTerms> terms,
+        std::size_t paths, std::uint64_t seed = 42, int workers = 0) {
+    return detail_simd::price_rainbow_impl<false>(market, std::move(terms), paths, seed, workers);
+}
+
+/// One randomisation. Only the means and differences are RQMC estimates.
+inline std::vector<QuoteResult> price_rainbow_net(const Market& market, std::vector<RainbowTerms> terms,
+        std::size_t paths, std::uint64_t seed = 42, int workers = 0,
+        ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
+    return detail_simd::price_rainbow_impl<true>(market, std::move(terms), paths, seed, workers, mode);
+}
+
+/// One randomisation, two coordinates per observation. Error fields remain pathwise.
+inline std::vector<QuoteResult> price_phoenix_net(const Market& market, std::vector<PhoenixTerms> terms,
+        std::size_t paths, std::uint64_t seed = 42, int workers = 0,
+        ::sobol::Scramble mode = ::sobol::Scramble::DigitalShift) {
+    const bool extended = detail_simd::has_phoenix_extensions(terms);
+    return extended ? detail_simd::price_phoenix_impl<true, true>(market, std::move(terms), paths, seed, workers, mode)
+                    : detail_simd::price_phoenix_impl<false, true>(market, std::move(terms), paths, seed, workers, mode);
 }
 
 } // namespace simd_mc::structured::simd

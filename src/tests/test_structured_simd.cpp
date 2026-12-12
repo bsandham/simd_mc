@@ -117,6 +117,21 @@ int main() {
     // A still-live quote must retain its exact seeded stream and paired
     // statistics when another quote finishes early in only some paths.
     Market random_market{{100, 100}, {0.2, 0.2}, {0, 0}, {{1, 0.5}, {0.5, 1}}, 0.05};
+    const RainbowTerms best{.reference_spots = {100,100}, .maturity = 1, .payment_time = 1,
+                            .strike = 1, .notional = 100, .best_of = true, .is_call = true};
+    for (auto mode : {sobol::Scramble::DigitalShift, sobol::Scramble::LinearMatrixShift}) {
+        const auto r = simd::price_rainbow_net(random_market, {best}, 8192, 71, 1, mode);
+        assert(std::abs(r.front().mean - 15.51853) < 0.05);
+        assert(r.front().mean == simd::price_rainbow_net(random_market, {best}, 8192, 71, 3, mode)[0].mean);
+        auto a = simd::price_phoenix_net(random_market, {first_call, never_call}, 1024, 71, 1, mode);
+        auto b = simd::price_phoenix_net(random_market, {never_call}, 1024, 71, 2, mode);
+        assert(a[1].mean == b[0].mean);
+        assert(a[1].mean != simd::price_phoenix_net(random_market, {never_call}, 1024, 72, 1, mode)[0].mean);
+    }
+    try {
+        simd::price_rainbow_net(random_market, {best}, 1025);
+        assert(false);
+    } catch (const std::invalid_argument&) {}
     for (std::size_t count : {simd::W + 1, std::size_t(1027)}) {
         auto mixed = simd::price_phoenix(random_market, {first_call, never_call, never_call}, count, 71, 1);
         auto parallel = simd::price_phoenix(random_market, {first_call, never_call, never_call}, count, 71, 4);
