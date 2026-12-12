@@ -5,20 +5,6 @@
 #include <cmath>
 #include <cassert>
 
-static double bs_call(double S, double K, double r, double sigma, double T) {
-    double d1 = (std::log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * std::sqrt(T));
-    double d2 = d1 - sigma * std::sqrt(T);
-    auto N = [](double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); };
-    return S * N(d1) - K * std::exp(-r * T) * N(d2);
-}
-
-static double bs_put(double S, double K, double r, double sigma, double T) {
-    double d1 = (std::log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * std::sqrt(T));
-    double d2 = d1 - sigma * std::sqrt(T);
-    auto N = [](double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); };
-    return K * std::exp(-r * T) * N(-d2) - S * N(-d1);
-}
-
 int main() {
     using namespace simd_mc;
 
@@ -41,7 +27,7 @@ int main() {
             SimConfig{.initial_spot = 100.0f, .n_paths = 500'000,
                       .n_steps = 100, .T = 1.0f, .risk_free_rate = 0.05f}
         );
-        double bs = bs_call(100, 100, 0.05, 0.20, 1.0);
+        double bs = analytic::black_scholes_call(100, 100, 0.05, 0.0, 0.20, 1.0);
         check("ATM call", result.price, bs, 0.20);  // ~0.2 tolerance for 500k paths
     }
 
@@ -54,7 +40,7 @@ int main() {
             SimConfig{.initial_spot = 100.0f, .n_paths = 500'000,
                       .n_steps = 100, .T = 1.0f, .risk_free_rate = 0.05f}
         );
-        double bs = bs_put(100, 100, 0.05, 0.20, 1.0);
+        double bs = analytic::black_scholes_put(100, 100, 0.05, 0.0, 0.20, 1.0);
         check("ATM put", result.price, bs, 0.20);
     }
 
@@ -67,7 +53,7 @@ int main() {
             SimConfig{.initial_spot = 100.0f, .n_paths = 500'000,
                       .n_steps = 100, .T = 0.5f, .risk_free_rate = 0.05f}
         );
-        double bs = bs_call(100, 90, 0.05, 0.30, 0.5);
+        double bs = analytic::black_scholes_call(100, 90, 0.05, 0.0, 0.30, 0.5);
         check("ITM call", result.price, bs, 0.25);
     }
 
@@ -80,7 +66,7 @@ int main() {
             SimConfig{.initial_spot = 100.0f, .n_paths = 500'000,
                       .n_steps = 100, .T = 0.5f, .risk_free_rate = 0.05f}
         );
-        double bs = bs_call(100, 110, 0.05, 0.30, 0.5);
+        double bs = analytic::black_scholes_call(100, 110, 0.05, 0.0, 0.30, 0.5);
         check("OTM call", result.price, bs, 0.20);
     }
 

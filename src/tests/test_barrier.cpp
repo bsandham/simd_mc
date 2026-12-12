@@ -13,12 +13,6 @@ static double norm_cdf(double x) {
     return 0.5 * std::erfc(-x / std::sqrt(2.0));
 }
 
-static double bs_call(double S, double K, double r, double sigma, double T) {
-    double d1 = (std::log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * std::sqrt(T));
-    double d2 = d1 - sigma * std::sqrt(T);
-    return S * norm_cdf(d1) - K * std::exp(-r * T) * norm_cdf(d2);
-}
-
 /// analytical down-and-out call price (continuous monitoring, no dividends)
 static double analytical_down_out_call(
     double S, double K, double B, double r, double sigma, double T
@@ -42,7 +36,7 @@ static double analytical_down_out_call(
         return A - C + D;
     }
     // happy case
-    double vanilla = bs_call(S, K, r, sigma, T);
+    double vanilla = simd_mc::analytic::black_scholes_call(S, K, r, 0.0, sigma, T);
     double lambda = (r + 0.5 * sigma * sigma) / (sigma * sigma);
     double y = std::log(B * B / (S * K)) / (sigma * std::sqrt(T)) + lambda * sigma * std::sqrt(T);
     double mirror = S * std::pow(B / S, 2 * lambda) * norm_cdf(y)
@@ -105,7 +99,7 @@ int main() {
     std::printf("Test: Knock-in via parity (KI = Vanilla_BS - KO_MC)\n");
     {
         float B = 85.0f;
-        double vanilla_bs = bs_call(S0, K, r, sigma, T);
+        double vanilla_bs = analytic::black_scholes_call(S0, K, r, 0.0, sigma, T);
         double analytical_ko = analytical_down_out_call(S0, K, B, r, sigma, T);
         double analytical_ki = vanilla_bs - analytical_ko;
 

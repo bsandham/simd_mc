@@ -37,6 +37,7 @@
 #include "lattice/american.hpp"
 
 // closed forms
+#include "analytic/black_scholes.hpp"
 #include "analytic/barrier.hpp"
 
 // convenience API

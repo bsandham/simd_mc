@@ -1,3 +1,4 @@
+#include "simd_mc/analytic/black_scholes.hpp"
 #include "simd_mc/lattice/american.hpp"
 
 #include <algorithm>
@@ -38,15 +39,6 @@ static double scalar_crr(const AmericanOption& o) {
     return values[0];
 }
 
-static double european_call(const AmericanOption& o) {
-    const double s = o.volatility * std::sqrt(o.maturity);
-    const double d1 = (std::log(o.spot / o.strike) +
-                       (o.rate - o.dividend + o.volatility * o.volatility / 2) * o.maturity) / s;
-    const auto cdf = [](double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); };
-    return o.spot * std::exp(-o.dividend * o.maturity) * cdf(d1) -
-           o.strike * std::exp(-o.rate * o.maturity) * cdf(d1 - s);
-}
-
 static void rejects(const AmericanOption& o) {
     bool threw = false;
     try { (void)price_american(o); }
@@ -64,7 +56,10 @@ int main() {
 
     auto call = base;
     call.steps = 1000;
-    assert(std::abs(price_american(call) - european_call(call)) < 0.003);
+    const double european = simd_mc::analytic::black_scholes_call(
+        call.spot, call.strike, call.rate, call.dividend, call.volatility,
+        call.maturity);
+    assert(std::abs(price_american(call) - european) < 0.003);
     const double value = price_american(call);
     assert(price_american(call) == value);
 

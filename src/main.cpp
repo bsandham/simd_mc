@@ -6,24 +6,6 @@
 #include <cmath>
 #include <chrono>
 
-// BS for validation
-
-static double norm_cdf(double x) {
-    return 0.5 * std::erfc(-x / std::sqrt(2.0));
-}
-
-static double bs_call(double S, double K, double r, double sigma, double T) {
-    double d1 = (std::log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * std::sqrt(T));
-    double d2 = d1 - sigma * std::sqrt(T);
-    return S * norm_cdf(d1) - K * std::exp(-r * T) * norm_cdf(d2);
-}
-
-static double bs_put(double S, double K, double r, double sigma, double T) {
-    double d1 = (std::log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * std::sqrt(T));
-    double d2 = d1 - sigma * std::sqrt(T);
-    return K * std::exp(-r * T) * norm_cdf(-d2) - S * norm_cdf(-d1);
-}
-
 template <typename Model, typename Barrier, typename Payoff>
 static void run_and_print(
     const char* label,
@@ -60,7 +42,8 @@ int main() {
             SimConfig{.initial_spot = S, .n_paths = 500'000,
                       .n_steps = 252, .T = T, .risk_free_rate = r}
         );
-        std::printf("  BS ref:      %.4f\n\n", bs_call(S, K, r, vol, T));
+        std::printf("  BS ref:      %.4f\n\n",
+                    analytic::black_scholes_call(S, K, r, 0.0, vol, T));
 
         run_and_print("ATM Put (S=100, K=100)",
             models::GBM{.risk_free_rate = r, .volatility = vol},
@@ -69,7 +52,8 @@ int main() {
             SimConfig{.initial_spot = S, .n_paths = 500'000,
                       .n_steps = 252, .T = T, .risk_free_rate = r}
         );
-        std::printf("  BS ref:      %.4f\n\n", bs_put(S, K, r, vol, T));
+        std::printf("  BS ref:      %.4f\n\n",
+                    analytic::black_scholes_put(S, K, r, 0.0, vol, T));
     }
 
     std::printf("Down-and-Out Calls (varying barrier)\n\n");
@@ -135,7 +119,7 @@ int main() {
         float S = 100.0f, K = 100.0f, B = 85.0f;
         float r = 0.05f, vol = 0.20f, T = 1.0f;
 
-        double vanilla_bs = bs_call(S, K, r, vol, T);
+        double vanilla_bs = analytic::black_scholes_call(S, K, r, 0.0, vol, T);
 
         auto ko_result = price(
             models::GBM{.risk_free_rate = r, .volatility = vol},
