@@ -283,6 +283,7 @@ inline BatchResult run_compact_chunk(models::GBM model, std::span<const BatchQuo
     return result;
 }
 
+template<bool Paired = false>
 inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quotes,
                              const LogBarriers& log_barriers,
                              std::span<const double> weights, SimConfig config,
@@ -310,17 +311,27 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
         if (log_barriers.has_up) active = active || (initial < FloatV(log_barriers.up));
         active = active && valid;
         IntV block_live_counts(0);
-        for (int step = 0; step < config.n_steps; ++step) {
-            if ((step & 7) == 0 && BlockTermination<MaskV>::finished_active(active)) break;
+        const auto advance = [&](FloatV z) {
             stdx::where(float_mask_to_int(active), block_live_counts) += IntV(1);
             ++issued_steps;
-            log_spot += log_increment(drift, diffusion, random.next_normal());
+            log_spot += log_increment(drift, diffusion, z);
             if (log_barriers.has_down) low = stdx::min(low, log_spot);
             if (log_barriers.has_up) high = stdx::max(high, log_spot);
             active = typename FloatV::mask_type(false);
             if (log_barriers.has_down) active = low > FloatV(log_barriers.down);
             if (log_barriers.has_up) active = active || (high < FloatV(log_barriers.up));
             active = active && valid;
+        };
+        for (std::int64_t step = 0; step < config.n_steps; step += Paired ? 2 : 1) {
+            if ((step & 7) == 0 && BlockTermination<MaskV>::finished_active(active)) break;
+            if constexpr (Paired) {
+                // Each lane keeps its path for both dates. Check barriers after each update.
+                const auto [z0, z1] = random.next_normal_pair();
+                advance(z0);
+                if (step + 1 < config.n_steps) advance(z1);
+            } else {
+                advance(random.next_normal());
+            }
         }
         live_lane_steps += stdx::reduce(block_live_counts);
         const auto lanes = static_cast<std::size_t>(std::min<std::int64_t>(width, n_paths - block));
@@ -358,6 +369,7 @@ inline BatchResult run_chunk(models::GBM model, std::span<const BatchQuote> quot
 /// Optional portfolio weights produce a pathwise portfolio standard error,
 /// which includes covariance from using common random paths.
 namespace batch_detail {
+template<bool Paired = false>
 inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuote> quotes,
                                     SimConfig config, std::span<const double> weights, bool compact) {
     config.validate();
@@ -396,7 +408,7 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
 #pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
 #endif
     for (int chunk = 0; chunk < chunks; ++chunk) {
-        partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk)(model, quotes, log_barriers, weights, config,
+        partial[chunk] = (compact ? batch_detail::run_compact_chunk : batch_detail::run_chunk<Paired>)(model, quotes, log_barriers, weights, config,
             base + (chunk < remainder),
             static_cast<uint32_t>(config.seed + static_cast<uint32_t>(chunk) * 1000003u));
     }
@@ -418,6 +430,13 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
 inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> quotes,
                                SimConfig config, std::span<const double> weights = {}) {
     return batch_detail::price_batch_impl(model, quotes, config, weights, false);
+}
+
+/// Fixed blocks with two successive shocks per Box–Muller pair.
+/// Uses a different seeded stream from price_batch for multi-step paths.
+inline BatchResult price_batch_paired(models::GBM model, std::span<const BatchQuote> quotes,
+                                      SimConfig config, std::span<const double> weights = {}) {
+    return batch_detail::price_batch_impl<true>(model, quotes, config, weights, false);
 }
 
 inline BatchResult price_batch_compact(models::GBM model, std::span<const BatchQuote> quotes,

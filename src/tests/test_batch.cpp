@@ -25,7 +25,7 @@ void test_small_steps_near_barrier() {
             BatchQuote{.direction = direction, .barrier = config.initial_spot, .strike = 90.0f},
             BatchQuote{.direction = direction, .barrier = near, .strike = 90.0f},
             BatchQuote{.direction = direction, .barrier = far, .strike = 90.0f}};
-        for (const auto price_sheet : {price_batch, price_batch_compact}) {
+        for (const auto price_sheet : {price_batch, price_batch_paired, price_batch_compact}) {
             const auto result = price_sheet(model, quotes, config, {});
             assert(result.quotes[0].price == 0.0); // Initial equality knocks out.
             assert(result.quotes[1].price == 0.0); // Four tiny moves cross the barrier.
@@ -43,7 +43,7 @@ void test_wide_log_return() {
         const models::GBM model{.risk_free_rate = rate, .volatility = 0.0f};
         const std::array quotes{BatchQuote{.barrier = 0.0f, .strike = 0.0f}};
         const double expected = config.initial_spot * std::exp(double(rate));
-        for (const auto price_sheet : {price_batch, price_batch_compact}) {
+        for (const auto price_sheet : {price_batch, price_batch_paired, price_batch_compact}) {
             const auto result = price_sheet(model, quotes, config, {});
             assert(std::abs(result.quotes[0].price / expected - 1.0) < 2e-5);
         }
@@ -84,6 +84,19 @@ int main() {
     assert(batch.quotes[2].price == 0.0);
     assert(batch.portfolio && batch.portfolio->price == 0.0);
     assert(batch.portfolio->std_error == 0.0);
+
+    for (int steps : {1, 3, 8, 9, 252}) {
+        auto cfg = config;
+        cfg.n_steps = steps;
+        const auto paired = price_batch_paired(models::GBM{}, quotes, cfg, weights);
+        assert(paired.portfolio->price == 0.0);
+        assert(paired.quotes[0].paths_simulated == cfg.n_paths);
+        assert(paired.quotes[2].price == 0.0);
+        if (steps == 1)
+            assert(paired.quotes[0].price == price_batch(models::GBM{}, quotes, cfg).quotes[0].price);
+        else
+            assert(std::abs(paired.quotes[0].price - 10.4) < 0.8);
+    }
 
     // A weighted sum of duplicate quotes retains their full covariance.
     const std::array doubled_weights{1.0, 1.0, 0.0, 0.0};
