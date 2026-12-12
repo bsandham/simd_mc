@@ -128,6 +128,19 @@ int main() {
         assert(a[1].mean == b[0].mean);
         assert(a[1].mean != simd::price_phoenix_net(random_market, {never_call}, 1024, 72, 1, mode)[0].mean);
     }
+    {
+        std::vector<double> estimates;
+        const auto replicated = simd::replicate(2, 41, [&](std::uint64_t seed) {
+            auto sheet = simd::price_rainbow_net(random_market, {best, best}, 1024, seed, 1);
+            estimates.push_back(sheet[0].mean);
+            return sheet;
+        });
+        assert(estimates.size() == 2 && estimates[0] != estimates[1]);
+        assert(replicated[0].mean == (estimates[0] + estimates[1]) / 2);
+        assert(std::abs(replicated[0].std_error - std::abs(estimates[0]-estimates[1])/2) < 1e-12);
+        assert(replicated[1].difference_std_error == 0);
+        assert(replicated[1].engine == EngineUsed::Simd);
+    }
     try {
         simd::price_rainbow_net(random_market, {best}, 1025);
         assert(false);

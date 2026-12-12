@@ -883,6 +883,38 @@ inline std::vector<QuoteResult> price_phoenix_net(const Market& market, std::vec
                     : detail_simd::price_phoenix_impl<false, true>(market, std::move(terms), paths, seed, workers, mode);
 }
 
+/// Estimate uncertainty across independently seeded nets. The callback takes
+/// a seed and returns the same ordered sheet of quotes on every invocation.
+template<class Price>
+std::vector<QuoteResult> replicate(std::size_t count, std::uint64_t seed, Price&& price) {
+    if (count < 2) throw std::invalid_argument("at least two RQMC replicates required");
+    std::vector<QuoteResult> result;
+    std::vector<detail::Moments> values, differences;
+    const auto key = detail::mix(seed);
+    for (std::size_t r = 0; r < count; ++r) {
+        auto quotes = price(detail::mix(key + r));
+        if (r == 0) {
+            result = quotes;
+            values.resize(quotes.size());
+            differences.resize(quotes.size());
+        }
+        if (quotes.size() != result.size()) throw std::invalid_argument("replicate sheet size changed");
+        for (std::size_t q = 0; q < quotes.size(); ++q) {
+            if (quotes[q].engine != result[q].engine)
+                throw std::invalid_argument("replicate engine changed");
+            values[q].add(quotes[q].mean);
+            differences[q].add(quotes[q].difference);
+        }
+    }
+    for (std::size_t q = 0; q < result.size(); ++q) {
+        result[q].mean = double(values[q].mean);
+        result[q].std_error = values[q].standard_error();
+        result[q].difference = double(differences[q].mean);
+        result[q].difference_std_error = differences[q].standard_error();
+    }
+    return result;
+}
+
 } // namespace simd_mc::structured::simd
 
 // Preserve the general price entry point for callers of this header.
