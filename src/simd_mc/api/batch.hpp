@@ -436,6 +436,8 @@ inline BatchResult price_batch(models::GBM model, std::span<const BatchQuote> qu
 /// Uses a different seeded stream from price_batch for multi-step paths.
 inline BatchResult price_batch_paired(models::GBM model, std::span<const BatchQuote> quotes,
                                       SimConfig config, std::span<const double> weights = {}) {
+    // A single observation has no second use for the paired transform.
+    if (config.n_steps == 1) return price_batch(model, quotes, config, weights);
     return batch_detail::price_batch_impl<true>(model, quotes, config, weights, false);
 }
 
