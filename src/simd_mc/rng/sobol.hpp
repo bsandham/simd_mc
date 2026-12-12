@@ -71,7 +71,7 @@ private:
 public:
     /// Transform raw Sobol words from two dimensions, one path per lane.
     template<bool Pair = true>
-    [[nodiscard]] static auto transform(::sobol::UIntV radial, ::sobol::UIntV phase) noexcept {
+    [[nodiscard, gnu::always_inline]] static auto transform(::sobol::UIntV radial, ::sobol::UIntV phase) noexcept {
         const V u1 = ::sobol::uint_to_float01(radial) + V(0x1p-24f);
         using U = ::sobol::UIntV;
 
