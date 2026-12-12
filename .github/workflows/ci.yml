@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bsandham/sobol
+          ref: v0.2.0
           path: build/sobol-src
 
       - name: Install Sobol
@@ -107,6 +108,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bsandham/sobol
+          ref: v0.2.0
           path: build/sobol-src
 
       - name: Install bazelisk

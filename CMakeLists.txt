@@ -3,7 +3,7 @@ project(simd_mc LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-find_package(simd_mc_sobol CONFIG REQUIRED)
+find_package(simd_mc_sobol 0.2.0 CONFIG REQUIRED)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

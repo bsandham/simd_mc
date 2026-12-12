@@ -26,8 +26,8 @@ after:   [LIVE] [LIVE] [LIVE] [LIVE] [NEW]  [NEW]  [NEW]  [NEW]
 
 ## Quick start
 
-Install Sobol from its [release archive](https://github.com/bsandham/sobol/releases)
-or from its source checkout. If you use a custom installation prefix, point CMake
+Install [Sobol v0.2.0 or later](https://github.com/bsandham/sobol/releases/tag/v0.2.0).
+If you use a custom installation prefix, point CMake
 at it before configuring this project:
 
 ```bash
@@ -56,8 +56,11 @@ auto result = simd_mc::price(
 Requirements: GCC 11+ (libstdc++ is the only implementation of
 `std::experimental::simd`), `-std=c++23`, x86-64. Bazel users, see [build without CMake](https://bsandham.github.io/simd_mc/how-to/build-with-bazel/).
 
-SIMD sampling stratifies paths within each issued vector. Reported standard
-errors are pathwise estimates. See [sampling and numerics](docs/explanation/architecture.md#sampling).
+The default SIMD sampler stratifies paths within each issued vector and reports
+pathwise standard errors. Use `price_batch_paired` for fixed barriers or
+`structured::simd::price_rainbow_net` and `price_phoenix_net` for whole-net sampling.
+See [sampling and numerics](docs/explanation/architecture.md#sampling) for replicated
+error estimates and path construction options.
 
 To install the headers and consume them from another CMake project:
 

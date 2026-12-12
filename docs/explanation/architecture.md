@@ -63,15 +63,56 @@ unit in the library.
 
 ## Sampling
 
-The SIMD pricers build a one-register, two-dimensional net with
-[bsandham/sobol](https://github.com/bsandham/sobol). Each draw applies a fresh
-seeded digital shift before converting the points to open-interval uniforms.
-The Box–Muller transform folds the angle directly from the second coordinate’s
-integer bits. A single-normal draw evaluates one polynomial with fresh
-coordinates, so a compacted survivor never receives a cached value produced for
-a different lane. Structured pricing evaluates both polynomials for a normal pair. This stratifies draws across the
-register at each issued step. The reported standard errors remain pathwise
-variance estimates and do not estimate uncertainty across Sobol randomisations.
+The default draws use a compile-time table of the first W two-dimensional
+Sobol points. Each issued vector gets a fresh digital shift. A single shock
+uses one Box–Muller output, so a refilled lane never inherits a cached shock.
+The mixed-age compact barrier engine retains this policy.
+
+### Fixed barriers
+
+`simd_mc::price_batch_paired(model, quotes, config, weights)` uses both
+outputs for adjacent dates on the same path. Each date updates the extrema
+and barrier masks separately. An odd last date discards the spare value.
+One-date contracts use the existing single-normal kernel. This is a distinct
+seeded stream for multi-step simulations. The reported errors remain pathwise.
+
+### Randomised quasi-Monte Carlo for structured products
+
+A net assigns one point to each global path, with two dimensions per
+observation. All 256-path work groups use the same randomisation. Workers
+seek to an aligned global index and advance by W paths. A single run of
+`price_phoenix_net` or `price_rainbow_net` accepts a power of two from
+2 through 2³². Phoenix supports up to 500 observation dates. Both support
+`sobol::Scramble::DigitalShift` (default) and `LinearMatrixShift`.
+
+For error estimates, aggregate independent randomisations. The example
+takes 8 replicates of 8,192 paths each. The returned `std_error` and
+`difference_std_error` use the sample standard deviations of quote and
+paired spread means divided by the square root of 8. A single net's
+pathwise statistics do not capture dependence between points.
+
+```cpp
+#include <simd_mc/simd_mc.hpp>
+
+auto price_sheet(const simd_mc::structured::Market& market,
+                 const std::vector<simd_mc::structured::PhoenixTerms>& terms) {
+    namespace engine = simd_mc::structured::simd;
+    return engine::replicate(8, 42, [&](std::uint64_t seed) {
+        return engine::price_phoenix_net(market, terms, 8192, seed, 1,
+            sobol::Scramble::DigitalShift, engine::PathConstruction::BrownianBridge);
+    });
+}
+```
+
+- `Chronological` generates shocks on demand and can skip unused dates.
+- `BrownianBridge` samples the terminal increment first and splits intervals
+  breadth first. It handles irregular grids. This is path construction,
+  separate from continuous barrier crossing corrections.
+  The bridge prepares the full schedule before testing early calls.
+
+Each of these streams changes seeded draws. Compare time at a chosen pricing
+error with the same contract and observation schedule. The
+[Sobol benchmark report](https://github.com/bsandham/sobol/blob/v0.2.0/benchmarks/investigation/README.md) records the pricing comparisons and the tested workloads.
 
 ## Numerics
 
