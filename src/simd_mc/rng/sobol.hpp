@@ -10,20 +10,19 @@
 namespace simd_mc::rng {
 namespace detail {
 
-// Transpose the upstream library's packed rows so each SIMD lane holds one
-// point. Retain the integer coordinates for seed-dependent digital shifts.
-inline const auto sobol_points = [] {
-    ::sobol::Generator<::sobol::Scramble::None> generator(2);
-    std::array<float, 2 * ::sobol::W> rows{};
-    generator.generate_packed(::sobol::W, rows.data());
-    std::array<::sobol::UIntV, 2> points;
-    for (std::size_t dim = 0; dim < points.size(); ++dim) {
-        points[dim] = ::sobol::UIntV([&](auto lane) {
-            return static_cast<std::uint32_t>(rows[2 * lane + dim] * 0x1p23f) << 9;
-        });
-    }
-    return points;
+// First W points of each dimension, with no heap allocation or float round-trip.
+inline constexpr auto lane_words = [] {
+    std::array<std::array<std::uint32_t, ::sobol::W>, 2> words{};
+    for (unsigned d = 0; d < 2; ++d)
+        for (unsigned i = 0; i < ::sobol::W; ++i)
+            for (auto g = i ^ (i >> 1); g; g &= g - 1)
+                words[d][i] ^= ::sobol::sobol_data::DIRECTIONS[d][std::countr_zero(g)];
+    return words;
 }();
+
+inline ::sobol::UIntV points(unsigned d) noexcept {
+    return ::sobol::UIntV(lane_words[d].data(), stdx::element_aligned);
+}
 
 } // namespace detail
 
@@ -39,7 +38,7 @@ public:
     explicit Sobol(std::uint64_t seed = 42) : seed_(seed) {}
 
     [[nodiscard]] V next_uniform() noexcept {
-        return uniform(detail::sobol_points[0], static_cast<std::uint32_t>(next_shift()));
+        return uniform(detail::points(0), static_cast<std::uint32_t>(next_shift()));
     }
 
     [[nodiscard]] V next_normal() noexcept { return normal_pair<false>(); }
@@ -64,9 +63,17 @@ private:
     template <bool Pair>
     [[nodiscard]] auto normal_pair() noexcept {
         const auto shift = next_shift();
-        const V u1 = uniform(detail::sobol_points[0], static_cast<std::uint32_t>(shift));
         using U = ::sobol::UIntV;
-        const U phase = detail::sobol_points[1] ^ U(static_cast<std::uint32_t>(shift >> 32));
+        return transform<Pair>(detail::points(0) ^ U(static_cast<std::uint32_t>(shift)),
+                               detail::points(1) ^ U(static_cast<std::uint32_t>(shift >> 32)));
+    }
+
+public:
+    /// Transform raw Sobol words from two dimensions, one path per lane.
+    template<bool Pair = true>
+    [[nodiscard]] static auto transform(::sobol::UIntV radial, ::sobol::UIntV phase) noexcept {
+        const V u1 = ::sobol::uint_to_float01(radial) + V(0x1p-24f);
+        using U = ::sobol::UIntV;
 
         // The top bit selects the half turn. Fold the remaining 22 bits about
         // the quarter turn, retaining the half-cell offset in integer units.
@@ -98,6 +105,7 @@ private:
         }
     }
 
+private:
     std::uint64_t seed_;
     std::uint64_t counter_ = 0;
 };
