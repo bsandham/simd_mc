@@ -203,6 +203,21 @@ int main() {
     catch (const std::overflow_error&) { live_range_error = true; }
     assert(live_range_error);
 
+    // A downside payment of at most half the smallest normal float must
+    // trigger the range error before fast-math can flush the principal to zero.
+    {
+        Market half{{50, 100}, {0, .2}, {0, 0}, {{1, 0}, {0, 1}}, 0};
+        auto tiny = phoenix_terms({0, 0, 0, 0});
+        tiny.notional = std::numeric_limits<float>::min();
+        tiny.coupon_rates.assign(4, 0);
+        try {
+            (void)simd::price_phoenix(half, {tiny}, simd::W + 1, 42, 1);
+            assert(false);
+        } catch (const std::overflow_error&) {}
+        tiny.downside_barrier = 0;
+        assert(simd::price_phoenix(half, {tiny}, simd::W + 1, 42, 1)[0].mean == tiny.notional);
+    }
+
     // Rainbow: best-of call, zero vol -> spot 100*exp(0.05) at maturity.
     RainbowTerms rt{.reference_spots = {100, 100}, .maturity = 1, .payment_time = 1,
                     .strike = 1, .notional = 100, .best_of = true, .is_call = true};
@@ -429,6 +444,27 @@ int main() {
     assert(invalid_range(DoubleV(-double(std::numeric_limits<float>::min()) / 2), all));
     assert(invalid_range(DoubleV(double(std::numeric_limits<float>::max()) * 2), all));
     assert(!invalid_range(DoubleV(double(std::numeric_limits<float>::max()) * 2), typename DoubleV::mask_type(false)));
+
+    // Both the original and discounted cashflow must fit, including when only
+    // one of them is out of range. Inactive lanes must never trigger rejection.
+    using simd::detail_simd::invalid_flow;
+    constexpr double lo = std::numeric_limits<float>::min();
+    constexpr double hi = std::numeric_limits<float>::max();
+    for (double amount : {0.0, lo / 2, lo, 1.0, hi, hi * 2}) {
+        for (float factor : {0.5f, 1.0f, 2.0f}) {
+            const auto fits = [](double x) { return x == 0 || (x >= lo && x <= hi); };
+            assert(invalid_flow(DoubleV(amount), factor, all) ==
+                   (!fits(amount) || !fits(amount * factor)));
+        }
+    }
+    for (std::size_t lane = 0; lane < simd::W; ++lane) {
+        MaskV selected(false);
+        selected[lane] = true;
+        DoubleV amounts(1.0);
+        amounts[lane] = hi;
+        assert(invalid_flow(amounts, 2.0f, simd::detail_simd::widen_mask(selected)));
+        assert(!invalid_flow(amounts, 2.0f, simd::detail_simd::widen_mask(!selected)));
+    }
 
     // Distinct lane sequences merged after a partial block must give the same
     // mean and variance as an independent scalar long-double calculation.

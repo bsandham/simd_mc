@@ -83,14 +83,27 @@ inline bool invalid_finite(FloatV x, MaskV active) {
 inline bool invalid_range(DoubleV x, typename DoubleV::mask_type active) {
     const DoubleV hi(std::numeric_limits<float>::max());
     const DoubleV lo(std::numeric_limits<float>::min());
-    return stdx::any_of(active && ((x > hi) || (x < -hi) ||
-                         ((x != DoubleV(0.0)) && (x < lo) && (x > -lo))));
+    const DoubleV magnitude = stdx::abs(x);
+    return stdx::any_of(active && ((magnitude > hi) ||
+                         ((magnitude != DoubleV(0.0)) && (magnitude < lo))));
+}
+inline bool invalid_flow(DoubleV flow, float discount_factor, typename DoubleV::mask_type active) {
+    // Phoenix and Rainbow cashflows are nonnegative. The positive float discount
+    // preserves zero in double, so both amounts can share one zero test and mask.
+    const DoubleV discounted = flow * DoubleV(discount_factor);
+    const DoubleV hi(std::numeric_limits<float>::max());
+    const DoubleV lo(std::numeric_limits<float>::min());
+    return stdx::any_of(active && ((stdx::max(flow, discounted) > hi) ||
+        ((flow != DoubleV(0.0)) && (stdx::min(flow, discounted) < lo))));
 }
 inline DoubleV widen(FloatV x) { return stdx::static_simd_cast<DoubleV>(x); }
 inline typename DoubleV::mask_type widen_mask(MaskV x) {
-    FloatV bits(0.0f);
-    stdx::where(x, bits) = FloatV(1.0f);
-    return widen(bits) != DoubleV(0.0);
+#ifdef __GLIBCXX__
+    // libstdc++ can extract the lane bits directly instead of visiting each lane.
+    return stdx::__proposed::static_simd_cast<DoubleV>(x);
+#else
+    return stdx::to_fixed_size(x);
+#endif
 }
 inline float discount(double exponent) {
     if (!detail::engine_finite(exponent) || exponent < -86.0 || exponent > 88.0)
@@ -289,26 +302,22 @@ inline bool phoenix_cashflow(FloatV worst, MaskV coupon_met, MaskV call_met,
     const FloatV coupon = select(pay_mask, FloatV(notional) * paid, FloatV(0));
     if (memory) accrued = select(pay_mask, FloatV(0), accrued);
     const MaskV call = active && MaskV(has_call) && call_met;
-    FloatV principal;
+    FloatV maturity_fraction = select(!downside_met, worst, FloatV(1));
+    float call_amount = notional;
     if constexpr (Extended) {
-        FloatV maturity_fraction = select(!downside_met, worst, FloatV(1));
         if (ext->buffered && maturity) {
             const FloatV loss = stdx::max(FloatV(ext->buffer_strike) - worst, FloatV(0));
             maturity_fraction = stdx::max(FloatV(1) - FloatV(ext->participation) * loss, FloatV(0));
-            if (invalid_range(DoubleV(notional) * widen(maturity_fraction),
-                              widen_mask(valid && active && !call))) invalid = true;
         }
-        const float call_amount = ext->call_principal.empty() ? notional : ext->call_principal[observation];
-        principal = select(call, FloatV(call_amount),
-            select(active && MaskV(maturity), FloatV(notional) * maturity_fraction, FloatV(0)));
-    } else {
-        principal = select(call, FloatV(notional),
-            select(active && MaskV(maturity), FloatV(notional) *
-                select(!downside_met, worst, FloatV(1)), FloatV(0)));
+        if (!ext->call_principal.empty()) call_amount = ext->call_principal[observation];
     }
+    // Check before multiplying in float, which can flush a small principal to zero.
+    if (maturity && invalid_range(DoubleV(notional) * widen(maturity_fraction),
+                                  widen_mask(valid && active && !call))) invalid = true;
+    const FloatV principal = select(call, FloatV(call_amount),
+        select(active && MaskV(maturity), FloatV(notional) * maturity_fraction, FloatV(0)));
     const DoubleV flow = widen(coupon) + widen(principal);
-    if (invalid_range(flow, widen_mask(valid)) ||
-        invalid_range(flow * DoubleV(discount_factor), widen_mask(valid))) invalid = true;
+    if (invalid_flow(flow, discount_factor, widen_mask(valid))) invalid = true;
     pv += (coupon + principal) * FloatV(discount_factor);
     done = done || call || MaskV(maturity);
     return !invalid;
@@ -837,8 +846,7 @@ inline std::vector<QuoteResult> price_rainbow_impl(const Market& market,
                     ? stdx::max(perf - FloatV(strike[q]), FloatV(0.0f))               // vmaxps
                     : stdx::max(FloatV(strike[q]) - perf, FloatV(0.0f));
                 const auto flow = detail_simd::DoubleV(notional[q]) * detail_simd::widen(payoff);
-                if (detail_simd::invalid_range(flow, detail_simd::widen_mask(valid)) ||
-                    detail_simd::invalid_range(flow * detail_simd::DoubleV(df_pay), detail_simd::widen_mask(valid))) invalid[g] = 1;
+                if (detail_simd::invalid_flow(flow, df_pay, detail_simd::widen_mask(valid))) invalid[g] = 1;
                 pv[q] = FloatV(notional[q]) * payoff * FloatV(df_pay);
             }
 

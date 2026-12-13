@@ -21,6 +21,32 @@ bazel test //...
 
 Both must pass before you open a pull request; CI runs both.
 
+### Check changes alongside a Sobol checkout
+
+With `sobol` and `simd_mc` checked out side by side, use a separate build
+directory and install prefix to exercise the local headers. From `simd_mc` run
+
+```bash
+root="$PWD/build/sobol-sync"
+cmake -S ../sobol -B "$root/native" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14
+cmake --build "$root/native" -j4
+ctest --test-dir "$root/native" --output-on-failure
+cmake --install "$root/native" --prefix "$root/prefix"
+cmake -S . -B "$root/mc" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
+    -DCMAKE_PREFIX_PATH="$root/prefix"
+cmake --build "$root/mc" -j4
+ctest --test-dir "$root/mc" --output-on-failure
+bazel test //... --override_module=simd_mc_sobol=../sobol
+```
+
+Repeat the install step after editing Sobol. The paired benchmark reads
+the source trees directly and compares them with Git snapshots of each
+repository. Pick an available logical CPU for the last argument.
+
+```bash
+python3 ../sobol/benchmarks/investigation/paired.py . 2
+```
+
 ## The rule that matters
 
 **Do not silently de-vectorise a kernel.** A helper taking a scalar `float` turns
