@@ -98,6 +98,10 @@ add_executable(test_sobol src/tests/test_sobol.cpp)
 target_link_libraries(test_sobol PRIVATE simd_mc)
 add_test(NAME sobol_rng COMMAND test_sobol)
 
+add_executable(test_simd_kernels src/tests/test_simd_kernels.cpp)
+target_link_libraries(test_simd_kernels PRIVATE simd_mc)
+add_test(NAME simd_kernels COMMAND test_simd_kernels)
+
 # Exercise the same SIMD pricing and RNG paths at the four-lane SSE2 baseline.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64)$")
@@ -129,7 +133,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
 endif()
 
 # These tests assert(); Release adds -DNDEBUG which would turn them into no-ops.
-foreach(test_target test_american test_vanilla test_barrier test_knock_in test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_sobol)
+foreach(test_target test_american test_vanilla test_barrier test_knock_in test_engine_invariants test_batch test_conditional test_analytic test_structured test_structured_simd test_sobol test_simd_kernels)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
 endforeach()
 
