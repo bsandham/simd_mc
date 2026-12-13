@@ -112,7 +112,7 @@ auto price_sheet(const simd_mc::structured::Market& market,
 
 Each of these streams changes seeded draws. Compare time at a chosen pricing
 error with the same contract and observation schedule. The
-[Sobol benchmark report](https://github.com/bsandham/sobol/blob/v0.2.0/benchmarks/investigation/README.md) records the pricing comparisons and the tested workloads.
+[Sobol benchmark report](https://github.com/bsandham/sobol/blob/v0.3.0/benchmarks/investigation/README.md) records the pricing comparisons and the tested workloads.
 
 ## Numerics
 

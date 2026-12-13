@@ -7,6 +7,11 @@ Prose release notes. The numerical results behind each change live in
 
 ### Changed
 
+- Depend on Sobol v0.3.0: repeated Owen lookups use prepared byte tables, and
+  scramble matrices are built only for the requested dimensions while padded
+  strides remain zero for vector loads. Seeded LinearMatrixShift draws on padded
+  lanes change; no public API changed.
+
 - SIMD pricing uses digitally shifted Sobol draws. CMake and Bazel fetch the
   pinned upstream library from GitHub. The normal kernel folds the Box–Muller
   angle directly from the Sobol coordinate. Seeded SIMD prices can change.
