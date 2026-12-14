@@ -122,13 +122,47 @@ int main() {
         assert(live.paths_simulated == paths && !live.truncated);
         assert(live.price > 0 && std::isfinite(live.std_error));
     }
-    for (int threshold : {1, 8}) {
-        auto config = SimConfig{.n_paths = 17, .n_steps = 5,
-            .n_threads = 4, .compaction_threshold = threshold};
-        auto result = price(models::GBM{.volatility = .2f},
-            barriers::DownAndOut{.level = 95.0f},
-            payoffs::Put{}, config);
-        assert(result.paths_simulated == 17 && !result.truncated);
+    // Adaptive compaction fires exactly at its threshold: one dead lane
+    // fewer and the register is left alone, at the threshold it compacts.
+    // (A fully dead register compacts whatever the threshold, so the
+    // boundary cases keep at least one lane alive.)
+    for (int threshold = 1; threshold <= FloatV::size(); ++threshold) {
+        for (int dead : {threshold - 1, threshold}) {
+            if (dead < 0 || dead >= FloatV::size()) continue;
+            LaneRegister<FloatV> lanes;
+            lanes.clear();
+            for (int i = 0; i < FloatV::size(); ++i) {
+                lanes.spot[i] = float(100 + i);
+                lanes.steps_remaining[i] = 1;
+                lanes.role[i] = LaneRole::Independent;
+                lanes.alive[i] = i >= dead;
+                lanes.needs_refill[i] = i < dead;
+            }
+            compaction::Adaptive adaptive{.threshold = threshold};
+            assert(adaptive.maybe_compact(lanes) == (dead >= threshold));
+        }
+    }
+    // Through the engine, the compaction threshold is a scheduling choice,
+    // not a pricing one: eager (1) and lazy (full width) compaction must
+    // simulate every path and agree on price within Monte Carlo error,
+    // with eager compaction keeping lane utilisation at least as high.
+    {
+        SimulationResult eager{}, lazy{};
+        for (int threshold : {1, int(FloatV::size())}) {
+            auto config = SimConfig{.n_paths = 20'000, .n_steps = 63,
+                .n_threads = 1, .compaction_threshold = threshold};
+            auto result = price(models::GBM{.volatility = .2f},
+                barriers::DownAndOut{.level = 95.0f},
+                payoffs::Call{.strike = 100.0f}, config);
+            assert(result.paths_simulated == config.n_paths
+                && !result.truncated);
+            (threshold == 1 ? eager : lazy) = result;
+        }
+        const double combined_se = std::sqrt(
+            eager.std_error * eager.std_error
+            + lazy.std_error * lazy.std_error);
+        assert(std::abs(eager.price - lazy.price) < 5.0 * combined_se);
+        assert(eager.lane_utilisation >= lazy.lane_utilisation);
     }
     auto initially_dead = price(models::GBM{.volatility = .2f},
         barriers::DownAndOut{.level = 120.0f}, payoffs::Call{},
