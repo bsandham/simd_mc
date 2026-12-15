@@ -300,6 +300,54 @@ int main() {
         }
     }
 
+    if constexpr (FloatV::size() == 16) {
+        // Representative AVX-512 masks: the VCOMPRESSPS/VPCOMPRESSD path in
+        // compact_lanes_avx512() must preserve survivor order and metadata
+        // and clear the tail exactly like the 4- and 8-lane paths above.
+        // (All 65536 masks would also work; these cover all-live, all-dead,
+        // alternating, halves, first/last live and every singleton.)
+        unsigned masks[] = {0x0000u, 0xffffu, 0xaaaau, 0x5555u, 0x0001u,
+                            0x8000u, 0x8001u, 0x00ffu, 0xff00u, 0x1234u};
+        auto check_mask = [](unsigned bits) {
+            LaneRegister<FloatV> lanes;
+            lanes.clear();
+            for (unsigned i = 0; i < 16; ++i) {
+                lanes.spot[i] = float(i + 10);
+                lanes.survival_weight[i] = float(i + 20);
+                lanes.steps_remaining[i] = int(i + 30);
+                lanes.path_id[i] = i + 40;
+                lanes.partner_lane[i] = int(15 - i);
+                lanes.role[i] = i == 1 ? LaneRole::HasPartner
+                                       : LaneRole::Independent;
+                lanes.needs_refill[i] = (bits & (1u << i)) == 0;
+            }
+            compaction::detail::compact_lanes(lanes);
+            unsigned j = 0;
+            for (unsigned i = 0; i < 16; ++i) {
+                if (bits & (1u << i)) {
+                    assert(lanes.spot[j] == float(i + 10));
+                    assert(lanes.survival_weight[j] == float(i + 20));
+                    assert(lanes.steps_remaining[j] == int(i + 30));
+                    assert(lanes.path_id[j] == i + 40);
+                    assert(lanes.partner_lane[j] == -1);
+                    // HasPartner is demoted: compaction breaks the pairing.
+                    assert(lanes.role[j] == LaneRole::Independent);
+                    assert(lanes.alive[j] && !lanes.needs_refill[j]);
+                    ++j;
+                }
+            }
+            for (; j < 16; ++j) {
+                assert(lanes.spot[j] == 0 && lanes.steps_remaining[j] == 0);
+                assert(lanes.survival_weight[j] == 1);
+                assert(lanes.path_id[j] == 0 && lanes.partner_lane[j] == -1);
+                assert(lanes.role[j] == LaneRole::Dead);
+                assert(!lanes.alive[j] && lanes.needs_refill[j]);
+            }
+        };
+        for (unsigned bits : masks) check_mask(bits);
+        for (unsigned i = 0; i < 16; ++i) check_mask(1u << i);
+    }
+
     // Invalid configs must fail loudly instead of silently pricing nothing.
     {
         const auto gbm = models::GBM{.volatility = .2f};
