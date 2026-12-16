@@ -24,6 +24,22 @@ before:  [LIVE] [DEAD] [LIVE] [DEAD] [LIVE] [DEAD] [DEAD] [LIVE]
 after:   [LIVE] [LIVE] [LIVE] [LIVE] [NEW]  [NEW]  [NEW]  [NEW]
 ```
 
+## Interactive benchmarks
+
+Open a Quick Bench chart in Compiler Explorer and edit the `Arg` values to rerun it.
+Try adding `->Arg(95)` to both curves in the first example.
+
+| Benchmark | What changes |
+|---|---|
+| [Fixed lanes vs compaction](https://godbolt.org/z/K1zq87cTE) | Move the highest barrier from 50 to 98 with spot at 100. When does refilling lanes pay off? |
+| [Separate vs shared paths](https://godbolt.org/z/cqj4WK8jY) | Price 1, 4 or 8 quotes with the same engine, separately or in one batch. |
+| [Phoenix early redemption](https://godbolt.org/z/P6oq31WTW) | Vary the autocall level as a percentage of initial spot. Zero disables early redemption. |
+
+Compare CPU times within one run. Each pair uses the same path count. Compaction can
+change which draws reach each path, so these timings measure throughput at a fixed
+workload. The links pin the headers. CI runs the [examples](benchmarks/quickbench)
+against the current checkout.
+
 ## Quick start
 
 Install [Sobol v0.3.0 or later](https://github.com/bsandham/sobol/releases/tag/v0.3.0).

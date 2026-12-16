@@ -11,9 +11,23 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-Benchmarks are not part of any CI gate — their timings depend on the machine, so
-treat the committed numbers in [Benchmark results](../explanation/benchmarks.md)
-as a reference point, not a promise.
+Timings depend on the machine. CI has no performance thresholds. See
+[Benchmark results](../explanation/benchmarks.md) for reference measurements.
+
+## Quick Bench
+
+Run the [interactive comparisons](https://github.com/bsandham/simd_mc#interactive-benchmarks)
+in Compiler Explorer. The links pin the headers by commit. To run the same example
+against your checkout, install Google Benchmark (`libbenchmark-dev` on Ubuntu)
+and use the following command on an AVX2/FMA host.
+
+```bash
+g++ -std=c++23 -O3 -mavx2 -mfma -Isrc -I"$CMAKE_PREFIX_PATH/include" \
+    benchmarks/quickbench/barrier.cpp -lbenchmark -pthread -o /tmp/barrier
+/tmp/barrier
+```
+
+Replace `barrier.cpp` with `batch.cpp` or `phoenix.cpp` for the other comparisons.
 
 ## `basic_barrier`
 
