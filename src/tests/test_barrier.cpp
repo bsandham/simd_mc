@@ -175,6 +175,53 @@ int main() {
         if (ok) ++pass; else ++fail;
     }
 
+    std::printf("Test: bridge barrier vol validation\n");
+    {
+        // vol defaults to 0 and check() divides by vol*vol*dt, so a bridge
+        // barrier without .vol must fail loudly in price(), not price with
+        // a division by zero. Non-bridge barriers ignore vol entirely.
+        auto model = models::GBM{.risk_free_rate = r, .volatility = sigma};
+        auto config = SimConfig{.initial_spot = S0, .n_paths = 1024,
+                                .n_steps = 8, .T = T, .risk_free_rate = r,
+                                .n_threads = 1};
+        const float inf = std::bit_cast<float>(uint32_t{0x7f800000});
+        const float nan = std::bit_cast<float>(uint32_t{0x7fc00000});
+        bool ok = true;
+        for (float bad_vol : {0.0f, -0.2f, inf, nan}) {
+            try {
+                (void)price(model,
+                            barriers::DownAndOutBridge{.level = 85.0f,
+                                                       .vol = bad_vol},
+                            payoffs::Call{.strike = K}, config);
+                ok = false;
+            } catch (const std::invalid_argument&) {}
+            try {
+                (void)price(model,
+                            barriers::UpAndOutBridge{.level = 115.0f,
+                                                     .vol = bad_vol},
+                            payoffs::Call{.strike = K}, config);
+                ok = false;
+            } catch (const std::invalid_argument&) {}
+        }
+        // The forgotten-.vol form itself, plus the untouched neighbours:
+        // a valid bridge vol and a non-bridge barrier with default vol.
+        try {
+            (void)price(model, barriers::DownAndOutBridge{.level = 85.0f},
+                        payoffs::Call{.strike = K}, config);
+            ok = false;
+        } catch (const std::invalid_argument&) {}
+        ok = ok && price(model,
+                         barriers::DownAndOutBridge{.level = 85.0f,
+                                                    .vol = sigma},
+                         payoffs::Call{.strike = K}, config)
+                           .paths_simulated == 1024;
+        ok = ok && price(model, barriers::DownAndOut{.level = 85.0f},
+                         payoffs::Call{.strike = K}, config)
+                           .paths_simulated == 1024;
+        std::printf("  Invalid bridge vol rejected: %s\n", ok ? "PASS" : "FAIL");
+        if (ok) ++pass; else ++fail;
+    }
+
     std::printf("Test: discrete double knock-out boundaries and validation\n");
     {
         barriers::DoubleKnockOut barrier{80.0f, 120.0f};

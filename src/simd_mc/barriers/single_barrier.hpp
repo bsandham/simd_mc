@@ -2,6 +2,9 @@
 /// simd_mc/barriers/single_barrier.hpp
 
 #include "../core/simd_compat.hpp"
+#include <bit>
+#include <cstdint>
+#include <stdexcept>
 
 namespace simd_mc::barriers {
 
@@ -12,6 +15,26 @@ struct SingleBarrier {
     static constexpr bool uses_uniforms = UseBridgeCorrection;
     float level = 0.0f;
     float vol   = 0.0f;
+
+    /// Reject a bridge barrier whose vol was never set: it defaults to 0,
+    /// and check() divides by vol*vol*dt, so DownAndOutBridge{.level = 85}
+    /// without .vol would silently price with a division by zero. Called
+    /// once by price() before any simulation, keeping check() branch-free;
+    /// direct check() callers must validate first. The finiteness check
+    /// inspects the exponent bits: std::isfinite can be optimised away
+    /// under the library's -ffast-math flags. Non-bridge barriers ignore
+    /// vol entirely, so they always validate.
+    void validate() const {
+        if constexpr (UseBridgeCorrection) {
+            const bool finite =
+                (std::bit_cast<std::uint32_t>(vol) & UINT32_C(0x7f800000)) !=
+                UINT32_C(0x7f800000);
+            if (!finite || vol <= 0.0f)
+                throw std::invalid_argument(
+                    "bridge barrier: vol must be finite and positive "
+                    "(set .vol to the model volatility)");
+        }
+    }
 
     [[nodiscard]] bool initially_alive(float spot) const {
         if constexpr (Dir == Direction::Down) return spot > level;

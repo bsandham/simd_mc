@@ -32,6 +32,7 @@ SimulationResult price_impl(
     using V = FloatV;
 
     config.validate();
+    if constexpr (requires { barrier.validate(); }) barrier.validate();
     if constexpr (requires { barrier.initially_alive(config.initial_spot); }) {
         if (!barrier.initially_alive(config.initial_spot)) {
             return {.paths_simulated = config.n_paths,
