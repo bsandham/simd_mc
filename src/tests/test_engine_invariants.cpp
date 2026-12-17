@@ -348,6 +348,74 @@ int main() {
         for (unsigned i = 0; i < 16; ++i) check_mask(1u << i);
     }
 
+    // AntitheticPreferred pairing: a refilled lane pairs with a live
+    // Independent lane, never with one that has no steps left, and falls
+    // back to Independent when no partner is available. Compaction breaks
+    // pairings: HasPartner demotes to Independent and an orphaned
+    // Antithetic lane's partner_lane is reset.
+    {
+        LaneRegister<FloatV> lanes;
+        lanes.clear();
+        for (int i = 0; i < FloatV::size(); ++i) {
+            lanes.role[i] = LaneRole::Dead;
+            lanes.steps_remaining[i] = 0;
+        }
+        lanes.role[0] = LaneRole::Independent;  // finished: steps_remaining 0
+        lanes.role[1] = LaneRole::Independent;
+        lanes.steps_remaining[1] = 5;
+        refill::AntitheticPreferred refill{.initial_spot = 100.0f,
+            .total_steps = 7, .next_path_id = 100};
+        auto vacated = FloatV::mask_type(false);
+        vacated[2] = true;
+        refill.fill(lanes, vacated);
+        assert(lanes.role[2] == LaneRole::Antithetic);
+        assert(lanes.partner_lane[2] == 1 && lanes.partner_lane[1] == 2);
+        assert(lanes.role[1] == LaneRole::HasPartner);
+        assert(lanes.spot[2] == 100.0f && lanes.steps_remaining[2] == 7);
+        assert(lanes.path_id[2] == 100 && refill.next_path_id == 101);
+        // The finished lane was not chosen and is untouched.
+        assert(lanes.role[0] == LaneRole::Independent
+            && lanes.partner_lane[0] == -1);
+
+        // No live Independent lane (lane 1 now HasPartner, lane 0 finished):
+        // the next refill is Independent with no partner.
+        vacated = FloatV::mask_type(false);
+        vacated[3] = true;
+        refill.fill(lanes, vacated);
+        assert(lanes.role[3] == LaneRole::Independent);
+        assert(lanes.partner_lane[3] == -1 && lanes.path_id[3] == 101);
+
+        // Partner (lane 1) completes and is compacted away: the orphaned
+        // antithetic lane survives at the front with partner_lane reset.
+        for (int i = 0; i < FloatV::size(); ++i)
+            lanes.needs_refill[i] = i != 2;
+        compaction::detail::compact_lanes(lanes);
+        assert(lanes.role[0] == LaneRole::Antithetic);
+        assert(lanes.partner_lane[0] == -1 && lanes.path_id[0] == 100);
+        assert(lanes.steps_remaining[0] == 7 && lanes.alive[0]);
+    }
+    {
+        // The mirror image: the antithetic lane goes, its HasPartner
+        // partner survives demoted to Independent with partner_lane reset.
+        LaneRegister<FloatV> lanes;
+        lanes.clear();
+        for (int i = 0; i < FloatV::size(); ++i) {
+            lanes.role[i] = LaneRole::Dead;
+            lanes.steps_remaining[i] = 0;
+            lanes.needs_refill[i] = true;
+        }
+        lanes.role[0] = LaneRole::HasPartner;
+        lanes.steps_remaining[0] = 3;
+        lanes.partner_lane[0] = 1;
+        lanes.role[1] = LaneRole::Antithetic;
+        lanes.steps_remaining[1] = 3;
+        lanes.partner_lane[1] = 0;
+        lanes.needs_refill[0] = false;
+        compaction::detail::compact_lanes(lanes);
+        assert(lanes.role[0] == LaneRole::Independent);
+        assert(lanes.partner_lane[0] == -1 && lanes.steps_remaining[0] == 3);
+    }
+
     // Invalid configs must fail loudly instead of silently pricing nothing.
     {
         const auto gbm = models::GBM{.volatility = .2f};
