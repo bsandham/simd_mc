@@ -76,6 +76,42 @@ inline double down_and_out_call(const BarrierOption& o) {
     return price > 0.0 ? price : 0.0;
 }
 
+/// Up-and-out call with continuous monitoring and no rebate.
+///
+/// The mirror image of down_and_out_call(): with z = log(S_T/H), survival
+/// needs z <= 0 and the payoff needs z >= log(K/H), so the Gaussian integrals
+/// run over that interval instead of a half-line, the start sits at
+/// -a = -log(H/S), and the reflected term carries exp(+2*drift*a/variance).
+/// A strike at or above the barrier can never pay: surviving paths end
+/// below H <= K.
+inline double up_and_out_call(const BarrierOption& o) {
+    detail::validate(o);
+    if (o.barrier <= o.spot) return 0.0;             // knocked out at inception
+    if (o.strike >= o.barrier) return 0.0;           // payoff unreachable alive
+
+    const double variance = o.volatility * o.volatility;
+    const double sd       = o.volatility * std::sqrt(o.maturity);
+    const double drift    = o.rate - o.dividend - 0.5 * variance;
+    const double a        = std::log(o.barrier / o.spot);      // distance in log space
+    const double lower    = std::log(o.strike / o.barrier);    // negative, since K < H
+    const double convex   = 0.5 * variance * o.maturity;
+
+    // one unrestricted Gaussian integral: H*E[e^z 1{lower<=z<=0}] - K*P(lower<=z<=0)
+    const auto integral = [&](double start, double weight) {
+        const double mean = start + o.maturity * drift;
+        return weight * (o.barrier * std::exp(mean + convex) *
+                             (detail::norm_cdf((-mean - variance * o.maturity) / sd)
+                              - detail::norm_cdf((lower - mean - variance * o.maturity) / sd))
+                         - o.strike * (detail::norm_cdf(-mean / sd)
+                                       - detail::norm_cdf((lower - mean) / sd)));
+    };
+
+    const double reflected = std::exp(2.0 * drift * a / variance);
+    const double price = std::exp(-o.rate * o.maturity)
+                       * (integral(-a, 1.0) - integral(a, reflected));
+    return price > 0.0 ? price : 0.0;
+}
+
 /// The barrier that makes continuous monitoring mimic monitoring on `steps`
 /// equally spaced dates: H is moved by exp(-/+ beta*sigma*sqrt(T/steps)) with
 /// beta = -zeta(1/2)/sqrt(2*pi). Use `up` for an up-and-out barrier.
