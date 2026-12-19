@@ -2,7 +2,9 @@
 /// closed-form barrier prices against the Monte Carlo engine
 
 #include <simd_mc/simd_mc.hpp>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <stdexcept>
 
@@ -163,6 +165,31 @@ int main() {
             (void)an::down_and_out_call(bad);
         } catch (const std::invalid_argument&) { threw = true; }
         check("zero volatility is rejected", threw);
+
+        // Nonfinite inputs must throw even under -ffast-math, where
+        // std::isfinite can be optimised away. Build them from bits so the
+        // compiler cannot fold the test away either.
+        const double nan = std::bit_cast<double>(0x7ff8000000000000ull);
+        const double inf = std::bit_cast<double>(0x7ff0000000000000ull);
+        double an::BarrierOption::* const fields[] = {
+            &an::BarrierOption::spot, &an::BarrierOption::strike,
+            &an::BarrierOption::barrier, &an::BarrierOption::rate,
+            &an::BarrierOption::dividend, &an::BarrierOption::volatility,
+            &an::BarrierOption::maturity};
+        bool all_throw = true;
+        for (double bad : {nan, inf, -inf}) {
+            for (auto field : fields) {
+                an::BarrierOption o;
+                o.*field = bad;
+                for (auto fn : {an::down_and_out_call, an::up_and_out_call}) {
+                    bool rejected = false;
+                    try { (void)fn(o); }
+                    catch (const std::invalid_argument&) { rejected = true; }
+                    all_throw = all_throw && rejected;
+                }
+            }
+        }
+        check("nonfinite contract fields are rejected", all_throw);
     }
 
     std::printf("Test: BGK shifted barrier\n");
@@ -174,6 +201,20 @@ int main() {
         check("finer monitoring shifts less",
               an::bgk_shifted_barrier(90.0, 0.2, 1.0, 252, false)
                   > an::bgk_shifted_barrier(90.0, 0.2, 1.0, 16, false));
+
+        const double nan = std::bit_cast<double>(0x7ff8000000000000ull);
+        const double inf = std::bit_cast<double>(0x7ff0000000000000ull);
+        bool bgk_throws = true;
+        for (double bad : {nan, inf}) {
+            const double args[][3] = {{bad, 0.2, 1.0}, {90.0, bad, 1.0}, {90.0, 0.2, bad}};
+            for (const auto& a : args) {
+                bool rejected = false;
+                try { (void)an::bgk_shifted_barrier(a[0], a[1], a[2], 252, false); }
+                catch (const std::invalid_argument&) { rejected = true; }
+                bgk_throws = bgk_throws && rejected;
+            }
+        }
+        check("nonfinite BGK inputs are rejected", bgk_throws);
 
         // The approximation exists to beat continuous monitoring on a discrete
         // contract. Near barrier with daily monitoring the discreteness effect is
