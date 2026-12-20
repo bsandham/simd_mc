@@ -85,6 +85,12 @@ seek to an aligned global index and advance by W paths. A single run of
 2 through 2³². Phoenix supports up to 500 observation dates. Both support
 `sobol::Scramble::DigitalShift` (default) and `LinearMatrixShift`.
 
+LMS preparation automatically defers the upper 16 directions until a path
+requires them. For larger schedules with multiple workers, `replicate`
+can prepare up to eight upcoming LMS nets together. It invokes the pricing
+callback sequentially in seed order, including for stateful callbacks.
+A single worker always prepares the net directly.
+
 For error estimates, aggregate independent randomisations. The example
 takes 8 replicates of 8,192 paths each. The returned `std_error` and
 `difference_std_error` use the sample standard deviations of quote and

@@ -29,7 +29,9 @@
 #include "../core/block_termination.hpp"
 #include "../core/vector_moments.hpp"
 #include "../rng/sobol.hpp"
-#include <sobol/path_net.hpp>
+#include <sobol/path_batch.hpp>
+#include <array>
+#include <span>
 #include <optional>
 #include "../compaction/strategies.hpp"
 #include <algorithm>
@@ -197,15 +199,56 @@ struct FixedDraws {
     }
 };
 
+// replicate() accepts arbitrary stateful callbacks. Only prepare their nets
+// concurrently. Keep callbacks on the calling thread and restore an enclosing
+// batch on return or exception, including when a callback nests replicate().
+struct ReplicateNets {
+    static constexpr std::size_t width = 8;
+    static inline thread_local ReplicateNets* active = nullptr;
+    ReplicateNets* previous = active;
+    std::uint64_t key;
+    std::size_t count, index = 0, first;
+    std::array<std::optional<::sobol::PathNet>, width> nets;
+
+    ReplicateNets(std::uint64_t k, std::size_t n) : key(k), count(n), first(n) { active = this; }
+    ReplicateNets(const ReplicateNets&) = delete;
+    ~ReplicateNets() { active = previous; }
+
+    ::sobol::PathNet take(std::uint32_t dims, std::uint64_t seed, int workers) {
+        const auto slot = index % width;
+        if (slot == 0 && first != index && count - index >= 4) {
+            std::array<std::uint64_t, width> keys;
+            const auto n = std::min(width, count - index);
+            for (std::size_t i = 0; i < n; ++i) keys[i] = detail::mix(key + index + i);
+            ::sobol::detail::prepare_nets(dims, std::span(keys).first(n), workers,
+                [&](std::size_t i, ::sobol::PathNet net) { nets[i].emplace(std::move(net)); });
+            first = index;
+        }
+        auto& ready = nets[slot];
+        if (first == index - slot && ready && ready->num_dims() == dims) {
+            auto net = std::move(*ready);
+            ready.reset();
+            return net;
+        }
+        return ::sobol::PathNet(dims, seed, ::sobol::Scramble::LinearMatrixShift);
+    }
+};
+
 inline ::sobol::PathNet make_net(std::size_t paths, std::size_t dates,
-                                  std::uint64_t seed, ::sobol::Scramble mode) {
+                                  std::uint64_t seed, ::sobol::Scramble mode, int workers) {
     if (paths < 2 || !std::has_single_bit(paths) || paths > (1ULL << 32))
         throw std::invalid_argument("RQMC requires 2^m paths, 1 <= m <= 32");
     if (dates > ::sobol::sobol_data::NUM_DIMS / 2)
         throw std::invalid_argument("too many observation dates for Sobol");
     if (mode != ::sobol::Scramble::DigitalShift && mode != ::sobol::Scramble::LinearMatrixShift)
         throw std::invalid_argument("RQMC requires a randomised path net");
-    return ::sobol::PathNet(std::uint32_t(2*dates), seed, mode);
+    const auto dims = std::uint32_t(2 * dates);
+    if (mode == ::sobol::Scramble::LinearMatrixShift && dims >= 64 && worker_count(workers) > 1) {
+        auto* batch = ReplicateNets::active;
+        if (batch && seed == detail::mix(batch->key + batch->index))
+            return batch->take(dims, seed, worker_count(workers));
+    }
+    return ::sobol::PathNet(dims, seed, mode);
 }
 
 // Merge per-group accumulators in group order. Deterministic by construction.
@@ -426,7 +469,7 @@ inline std::vector<QuoteResult> price_phoenix_impl(const Market& market,
             throw std::invalid_argument("simd prototype requires a shared schedule");
 
     std::optional<::sobol::PathNet> net;
-    if constexpr (Indexed) net.emplace(make_net(paths, obs.size(), seed, mode));
+    if constexpr (Indexed) net.emplace(make_net(paths, obs.size(), seed, mode, workers));
     const PathPlan plan(obs, method);
     const auto L = detail::factor(market);         // validated double Cholesky
     if (market.volatilities[0] == 0 && market.volatilities[1] == 0) {
@@ -780,7 +823,7 @@ inline std::vector<QuoteResult> price_rainbow_impl(const Market& market,
             throw std::invalid_argument("simd prototype requires a shared maturity and payment time");
 
     std::optional<::sobol::PathNet> net;
-    if constexpr (Indexed) net.emplace(make_net(paths, 1, seed, mode));
+    if constexpr (Indexed) net.emplace(make_net(paths, 1, seed, mode, workers));
     const auto L = detail::factor(market);
     const float l00 = detail_simd::f(L[0][0]);
     const float l10 = detail_simd::f(L[1][0]);
@@ -910,7 +953,9 @@ std::vector<QuoteResult> replicate(std::size_t count, std::uint64_t seed, Price&
     std::vector<QuoteResult> result;
     std::vector<detail::Moments> values, differences;
     const auto key = detail::mix(seed);
+    detail_simd::ReplicateNets batch(key, count);
     for (std::size_t r = 0; r < count; ++r) {
+        batch.index = r;
         auto quotes = price(detail::mix(key + r));
         if (r == 0) {
             result = quotes;

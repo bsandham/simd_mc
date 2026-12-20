@@ -167,6 +167,50 @@ int main() {
         assert(replicated[1].difference_std_error == 0);
         assert(replicated[1].engine == EngineUsed::Simd);
     }
+    {
+        // Replicate callbacks may mutate state, nest or price a different
+        // schedule. Preparing future LMS nets must preserve those semantics.
+        using Mode = sobol::Scramble;
+        auto terms = phoenix_terms({1, 1, 1, 1});
+        constexpr int dates = 64;
+        terms.observation_times.clear();
+        for (int j = 1; j <= dates; ++j) terms.observation_times.push_back(double(j) / dates);
+        terms.payment_times = terms.observation_times;
+        terms.coupon_barriers.assign(dates, 0.7);
+        terms.coupon_rates.assign(dates, 0.001);
+        terms.autocall_barriers.assign(dates, 1.);
+        std::vector<std::uint64_t> seen;
+        auto price = [&](std::uint64_t seed, int workers) {
+            return simd::price_phoenix_net(random_market, {terms}, 256, seed, workers,
+                                           Mode::LinearMatrixShift);
+        };
+        auto serial = simd::replicate(11, 73, [&](std::uint64_t seed) {
+            seen.push_back(seed);
+            return price(seed, 1);
+        });
+        std::size_t next = 0;
+        auto batch = simd::replicate(11, 73, [&](std::uint64_t seed) {
+            assert(seed == seen.at(next++));
+            auto sheet = price(seed, 4);
+            auto nested = simd::replicate(2, seed, [&](std::uint64_t inner) {
+                return simd::price_rainbow_net(random_market, {best}, 256, inner, 1);
+            });
+            assert(nested.size() == 1);
+            assert(sheet[0].mean == price(seed, 1)[0].mean);
+            return sheet;
+        });
+        assert(next == 11 && serial[0].mean == batch[0].mean);
+        assert(serial[0].std_error == batch[0].std_error);
+
+        // A callback may skip LMS for some seeds. The short final block
+        // must never consume an unused net from the previous block.
+        std::size_t call = 0;
+        auto mixed = simd::replicate(11, 73, [&](std::uint64_t seed) {
+            ++call;
+            return price(seed, call == 1 || call == 10 ? 4 : 1);
+        });
+        assert(mixed[0].mean == serial[0].mean);
+    }
     try {
         simd::price_rainbow_net(random_market, {best}, 1025);
         assert(false);

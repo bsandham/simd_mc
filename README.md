@@ -42,7 +42,7 @@ against the current checkout.
 
 ## Quick start
 
-Install [Sobol v0.3.0 or later](https://github.com/bsandham/sobol/releases/tag/v0.3.0).
+Install [Sobol v0.5.0 or later](https://github.com/bsandham/sobol/releases/tag/v0.5.0).
 If you use a custom installation prefix, point CMake
 at it before configuring this project:
 
