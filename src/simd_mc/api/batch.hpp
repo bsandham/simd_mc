@@ -386,6 +386,23 @@ inline BatchResult price_batch_impl(models::GBM model, std::span<const BatchQuot
         throw std::runtime_error("compact batch requires SSE2, AVX2, or AVX512 SIMD");
     if (!weights.empty() && weights.size() != quotes.size())
         throw std::invalid_argument("portfolio weights must match quote count");
+    // Bit-cast finiteness checks: std::isfinite can be optimised away
+    // under -ffast-math. A NaN barrier would otherwise price as a vanilla
+    // (log-level NaN, comparisons false), a NaN strike as 0, and a NaN
+    // weight would poison the portfolio. Deliberate edge values stay
+    // legal: barrier <= 0 (down) is a vanilla sheet, strike 0, and
+    // already-dead quotes price 0.
+    for (const auto& quote : quotes) {
+        if (!SimConfig::finite(quote.barrier))
+            throw std::invalid_argument("BatchQuote barrier must be finite");
+        if (!SimConfig::finite(quote.strike))
+            throw std::invalid_argument("BatchQuote strike must be finite");
+    }
+    for (const double weight : weights) {
+        if ((std::bit_cast<std::uint64_t>(weight) & 0x7ff0000000000000ull)
+                == 0x7ff0000000000000ull)
+            throw std::invalid_argument("portfolio weights must be finite");
+    }
     BatchResult empty;
     empty.quotes.resize(quotes.size());
     if (quotes.empty()) return empty;

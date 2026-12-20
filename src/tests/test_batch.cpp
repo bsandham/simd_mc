@@ -5,6 +5,7 @@
 #include <cassert>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <span>
 #include <stdexcept>
 
@@ -49,12 +50,46 @@ void test_wide_log_return() {
         }
     }
 }
+void test_nonfinite_batch_inputs_throw() {
+    using namespace simd_mc;
+    const SimConfig config{.initial_spot = 100.0f, .n_paths = 64,
+                           .n_steps = 4, .T = 1.0f, .n_threads = 1};
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::array bad_quotes{
+        BatchQuote{.barrier = nan},
+        BatchQuote{.barrier = inf},
+        BatchQuote{.barrier = -inf},
+        BatchQuote{.strike = nan},
+        BatchQuote{.strike = inf},
+        BatchQuote{.strike = -inf}};
+    for (const auto price_sheet : {price_batch, price_batch_paired, price_batch_compact}) {
+        for (const auto& quote : bad_quotes) {
+            const std::array quotes{quote};
+            bool threw = false;
+            try { (void)price_sheet(models::GBM{}, quotes, config, {}); }
+            catch (const std::invalid_argument&) { threw = true; }
+            assert(threw);
+        }
+        const std::array quotes{BatchQuote{}};
+        for (const double weight : {std::numeric_limits<double>::quiet_NaN(),
+                                    std::numeric_limits<double>::infinity(),
+                                    -std::numeric_limits<double>::infinity()}) {
+            const std::array weights{weight};
+            bool threw = false;
+            try { (void)price_sheet(models::GBM{}, quotes, config, weights); }
+            catch (const std::invalid_argument&) { threw = true; }
+            assert(threw);
+        }
+    }
+}
 } // namespace
 
 int main() {
     using namespace simd_mc;
     test_small_steps_near_barrier();
     test_wide_log_return();
+    test_nonfinite_batch_inputs_throw();
     const SimConfig config{.initial_spot = 100.0f, .n_paths = 8193,
         .n_steps = 16, .T = 1.0f, .n_threads = 4};
     const std::array quotes{
