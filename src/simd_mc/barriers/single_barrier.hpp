@@ -16,15 +16,24 @@ struct SingleBarrier {
     float level = 0.0f;
     float vol   = 0.0f;
 
-    /// Reject a bridge barrier whose vol was never set: it defaults to 0,
-    /// and check() divides by vol*vol*dt, so DownAndOutBridge{.level = 85}
-    /// without .vol would silently price with a division by zero. Called
-    /// once by price() before any simulation, keeping check() branch-free;
-    /// direct check() callers must validate first. The finiteness check
-    /// inspects the exponent bits: std::isfinite can be optimised away
-    /// under the library's -ffast-math flags. Non-bridge barriers ignore
-    /// vol entirely, so they always validate.
+    /// Reject a non-finite level, and a bridge barrier whose vol was never
+    /// set: vol defaults to 0 and check() divides by vol*vol*dt, so
+    /// DownAndOutBridge{.level = 85} without .vol would silently price
+    /// with a division by zero. A NaN level is worse: every comparison in
+    /// check() is false, so the quote prices as already dead (price 0,
+    /// all paths "simulated") instead of failing. Called once by price()
+    /// before any simulation, keeping check() branch-free; direct check()
+    /// callers must validate first. The finiteness checks inspect the
+    /// exponent bits: std::isfinite can be optimised away under the
+    /// library's -ffast-math flags. Finite edge levels stay legal: a
+    /// down barrier at or below 0 never knocks out, and an initially-dead
+    /// level prices 0 by design. Non-bridge barriers ignore vol entirely.
     void validate() const {
+        const bool level_finite =
+            (std::bit_cast<std::uint32_t>(level) & UINT32_C(0x7f800000)) !=
+            UINT32_C(0x7f800000);
+        if (!level_finite)
+            throw std::invalid_argument("barrier level must be finite");
         if constexpr (UseBridgeCorrection) {
             const bool finite =
                 (std::bit_cast<std::uint32_t>(vol) & UINT32_C(0x7f800000)) !=

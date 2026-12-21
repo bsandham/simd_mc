@@ -222,6 +222,70 @@ int main() {
         if (ok) ++pass; else ++fail;
     }
 
+    std::printf("Test: barrier level and European strike validation\n");
+    {
+        // A NaN level/strike used to price 0 with all paths "simulated":
+        // every comparison against NaN is false. Non-finite levels (both
+        // directions, bridge and not) and non-finite/negative strikes
+        // must throw in price(), including the conditional last-step
+        // one-step shortcut. Finite edge values stay legal: a down
+        // barrier at 0 never knocks out, an initially-dead level prices
+        // 0 by design, and strike 0 is a valid payoff.
+        auto model = models::GBM{.risk_free_rate = r, .volatility = sigma};
+        auto config = SimConfig{.initial_spot = S0, .n_paths = 1024,
+                                .n_steps = 8, .T = T, .risk_free_rate = r,
+                                .n_threads = 1};
+        const float inf = std::bit_cast<float>(uint32_t{0x7f800000});
+        const float nan = std::bit_cast<float>(uint32_t{0x7fc00000});
+        bool ok = true;
+        auto throws = [&](auto&& call) {
+            try { (void)call(); return false; }
+            catch (const std::invalid_argument&) { return true; }
+        };
+        for (float bad_level : {nan, inf, -inf}) {
+            ok = ok && throws([&] { return price(model,
+                barriers::DownAndOut{.level = bad_level},
+                payoffs::Call{.strike = K}, config); });
+            ok = ok && throws([&] { return price(model,
+                barriers::UpAndOut{.level = bad_level},
+                payoffs::Call{.strike = K}, config); });
+            ok = ok && throws([&] { return price(model,
+                barriers::DownAndOutBridge{.level = bad_level, .vol = sigma},
+                payoffs::Call{.strike = K}, config); });
+            ok = ok && throws([&] { return price(model,
+                barriers::UpAndOutBridge{.level = bad_level, .vol = sigma},
+                payoffs::Call{.strike = K}, config); });
+        }
+        for (float bad_strike : {nan, inf, -inf, -1.0f}) {
+            ok = ok && throws([&] { return price(model,
+                barriers::DownAndOut{.level = 85.0f},
+                payoffs::Call{.strike = bad_strike}, config); });
+            ok = ok && throws([&] { return price(model,
+                barriers::DownAndOut{.level = 85.0f},
+                payoffs::Put{.strike = bad_strike}, config); });
+        }
+        auto one_step = config;
+        one_step.n_steps = 1;
+        ok = ok && throws([&] { return price_conditional_last_step(model,
+            barriers::DownAndOut{.level = nan},
+            payoffs::Call{.strike = K}, one_step); });
+        ok = ok && throws([&] { return price_conditional_last_step(model,
+            barriers::DownAndOut{.level = 85.0f},
+            payoffs::Call{.strike = nan}, one_step); });
+        ok = ok && price(model, barriers::DownAndOut{.level = 0.0f},
+                         payoffs::Call{.strike = K}, config)
+                           .paths_simulated == 1024;
+        ok = ok && price(model, barriers::DownAndOut{.level = 115.0f},
+                         payoffs::Call{.strike = K}, config)
+                           .price == 0.0;
+        ok = ok && price(model, barriers::DownAndOut{.level = 85.0f},
+                         payoffs::Call{.strike = 0.0f}, config)
+                           .paths_simulated == 1024;
+        std::printf("  Non-finite level/strike rejected: %s\n",
+                    ok ? "PASS" : "FAIL");
+        if (ok) ++pass; else ++fail;
+    }
+
     std::printf("Test: discrete double knock-out boundaries and validation\n");
     {
         barriers::DoubleKnockOut barrier{80.0f, 120.0f};

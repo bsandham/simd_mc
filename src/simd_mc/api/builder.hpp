@@ -33,6 +33,7 @@ SimulationResult price_impl(
 
     config.validate();
     if constexpr (requires { barrier.validate(); }) barrier.validate();
+    if constexpr (requires { payoff.validate(); }) payoff.validate();
     if constexpr (requires { barrier.initially_alive(config.initial_spot); }) {
         if (!barrier.initially_alive(config.initial_spot)) {
             return {.paths_simulated = config.n_paths,
@@ -114,6 +115,8 @@ SimulationResult price_conditional_last_step(
     models::GBM model, barriers::SingleBarrier<Dir, false> barrier,
     payoffs::European<Type> payoff, SimConfig config) {
     config.validate();
+    barrier.validate();
+    payoff.validate();
     if (config.n_steps == 1) {
         const double undisc = barrier.initially_alive(config.initial_spot)
             ? detail::conditional_final_payoff(config.initial_spot, model,
