@@ -52,6 +52,21 @@ int main() {
     assert(invalid(extreme, barriers::DownAndOutBridge{.level = 90.f, .vol = 1e-20f}, payoff, cfg));
     bad = cfg; bad.T = std::numeric_limits<float>::min(); bad.n_steps = 2;
     assert(invalid(model, barrier, payoff, bad));
+    // Bad configs throw like price(), even on the initially-dead shortcut
+    // (level == spot) that returns the vanilla without simulating.
+    for (int field = 0; field < 4; ++field) {
+        bad = cfg;
+        if (field == 0) bad.n_paths = 0;
+        if (field == 1) bad.n_steps = 0;
+        if (field == 2) bad.n_threads = -1;
+        if (field == 3) bad.compaction_threshold = -1;
+        assert(invalid(model, barrier, payoff, bad));
+        assert(invalid(model, barriers::DownAndOut{.level = 100.f}, payoff, bad));
+        bad.T = 0.f;
+        assert(invalid(model, barrier, payoff, bad));
+    }
+    bad = cfg; bad.n_paths = -100; bad.n_steps = -32;
+    assert(invalid(model, barrier, payoff, bad));
     auto double_barrier = barriers::DoubleKnockOut(80.f, 120.f);
     auto double_ki = price_knock_in(model, double_barrier, payoff, cfg);
     auto double_ko = price(model, double_barrier, payoff, cfg);

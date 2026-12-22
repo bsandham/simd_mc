@@ -107,7 +107,19 @@ template <typename Barrier, payoffs::OptionType Type>
     requires knock_in_barrier_eligible<Barrier>::value
 SimulationResult price_knock_in(models::GBM model, Barrier barrier,
                                 payoffs::European<Type> payoff, SimConfig config) {
-    if (config.n_paths <= 0 || config.n_steps <= 0) return {};
+    // Match price()/price_batch(): a bad config throws rather than silently
+    // pricing nothing. Checked before the initially-dead and T == 0
+    // shortcuts below, which are supported cases but not a licence to skip
+    // validation. (config.validate() itself cannot be used: it rejects
+    // T == 0, which knock-in supports as an expired contract.)
+    if (config.n_paths <= 0)
+        throw std::invalid_argument("knock-in: n_paths must be positive");
+    if (config.n_steps <= 0)
+        throw std::invalid_argument("knock-in: n_steps must be positive");
+    if (config.n_threads < 0)
+        throw std::invalid_argument("knock-in: n_threads must not be negative");
+    if (config.compaction_threshold < 0)
+        throw std::invalid_argument("knock-in: compaction_threshold must not be negative");
     if (!detail::knock_in_finite(config.initial_spot) ||
         !detail::knock_in_finite(payoff.strike) ||
         !detail::knock_in_finite(model.risk_free_rate) ||
