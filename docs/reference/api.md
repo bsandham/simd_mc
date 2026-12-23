@@ -75,8 +75,8 @@ spot and every simulation step, including maturity; touching a barrier knocks
 out the quote. A path remains live until every quote on it has knocked out or it
 reaches maturity. Completed lanes are reused for new paths. `compaction_threshold` controls when
 vacant lanes are packed: positive values are clamped to the SIMD width; zero
-or negative values select the default (one for at least 128 steps, two for
-shorter grids). Vacancies below the threshold are refilled in place, and packing
+selects the default (one for at least 128 steps, two for shorter grids), and
+a negative value throws `std::invalid_argument`. Vacancies below the threshold are refilled in place, and packing
 stops after all paths have been admitted. Optional weights must
 match the quote count; the pathwise portfolio estimate includes quote covariance.
 
@@ -85,13 +85,30 @@ when many paths terminate early. Compaction and per-completion bookkeeping also
 cost time, so benchmark the actual quote sheet. Compaction changes which random
 numbers are assigned to paths: even with the same internal seed, the two routes
 need not produce identical estimates. Compare differences against their standard
-errors. Neither API takes a user-supplied seed.
+errors. Both routes — and `price()` — take their base stream from
+`SimConfig.seed` (default 42); chunk `c` of a run uses
+`seed + c * 1000003`, so the same seed and thread/chunk layout reproduce a
+run, while changing the seed draws a different stream.
 
 Every quote and the optional portfolio share the batch's work counters:
 `live_lane_steps` counts live paths evolved across steps, `issued_lane_steps`
 counts SIMD lane slots issued for evolution (including inactive slots), and
 `lane_utilisation` is their ratio, or zero when no work was issued. These are
 batch-level measures, not individual quote survival rates.
+
+### `price_batch_paired`
+
+```cpp
+inline BatchResult price_batch_paired(models::GBM model, std::span<const BatchQuote> quotes,
+                                      SimConfig config, std::span<const double> weights = {});
+```
+
+The fixed-block batch route with two successive shocks drawn from each
+Box–Muller pair. It accepts the same quotes, weights and config as
+`price_batch`, but multi-step paths use a different seeded stream, so its
+estimates need not match `price_batch` at the same `SimConfig.seed` — compare
+against the standard errors. With `n_steps == 1` there is no second use for
+the paired transform and it delegates to `price_batch` unchanged.
 
 ### `price_conditional_last_step`
 
@@ -136,7 +153,7 @@ for pricing times and numerical differences at several step counts.
 
 ## Closed forms
 
-`#include <simd_mc/analytic/barrier.hpp>` prices a down-and-out call without any
+`#include <simd_mc/analytic/barrier.hpp>` prices barrier calls without any
 simulation at all, for the cases where the Monte Carlo is more than the problem
 needs:
 
@@ -153,6 +170,7 @@ double monitored  = simd_mc::analytic::down_and_out_call_bgk(o, 252); // approxi
 |:--|:--|
 | `down_and_out_call(o)` | down-and-out call, continuous monitoring, no rebate — exact, a handful of normal CDFs |
 | `down_and_out_call_bgk(o, steps)` | the same formula at the barrier shifted by `bgk_shifted_barrier()`, approximating monitoring on `steps` equally spaced dates |
+| `up_and_out_call(o)` | up-and-out call, continuous monitoring, no rebate — exact; zero when the strike is at or above the barrier |
 | `bgk_shifted_barrier(barrier, vol, T, steps, up)` | the shifted level itself: `H*exp(-/+ beta*sigma*sqrt(T/steps))`, `beta = 0.5825971` |
 
 The shift is the Broadie–Glasserman–Kou continuity correction, which is the
@@ -169,7 +187,8 @@ auto mc = simd_mc::price(gbm, simd_mc::barriers::DownAndOut{.level = 80.0f},
 // the accuracy you need, the simulation was unnecessary
 ```
 
-The analytic barrier header covers the down-and-out call only. The separate
+The analytic barrier header covers the down-and-out and up-and-out calls
+(there is no BGK variant of the up-and-out form). The separate
 `price_knock_in` entry point uses a simulated knock-out and analytic GBM vanilla.
 
 ## Configuration
@@ -183,6 +202,7 @@ struct SimConfig {
     float risk_free_rate      = 0.05f;
     int   n_threads           = 0;     // 0 = hardware concurrency
     int   compaction_threshold = 0;    // 0 = calibrated default
+    std::uint32_t seed         = 42;   // base RNG stream
 };
 ```
 
@@ -191,7 +211,8 @@ struct SimConfig {
 | `n_paths` | exact path count, not a multiple of the SIMD width; lanes are refilled until it is met |
 | `n_steps` | monitoring dates per path; 252 is daily for one year |
 | `n_threads` | `0` auto-detects, `1` forces serial — use it when comparing numbers |
-| `compaction_threshold` | vacant-lane count at which compaction runs; `0` uses the calibrated sweep value |
+| `compaction_threshold` | vacant-lane count at which compaction runs; `0` uses the calibrated sweep value, negative throws |
+| `seed` | base RNG stream for `price()` and the batch routes; chunk `c` uses `seed + c * 1000003` |
 
 ## Result
 
@@ -259,5 +280,7 @@ when you report a timing; it is the single biggest confounder.
   consumer's architecture flags. Numeric lane compaction uses SSE2 shuffles,
   AVX2 permutations or AVX-512 compress instructions on the corresponding builds.
 - The batch API supports discrete monitoring only.
-- `price` with `n_paths <= 0` or `n_steps <= 0` returns a zeroed result rather
-  than throwing.
+- Invalid configs throw `std::invalid_argument` before any simulation:
+  `price()` and the batch routes validate `SimConfig` (positive `n_paths`
+  and `n_steps`, finite positive `T` and `initial_spot`, finite
+  `risk_free_rate`, non-negative `n_threads` and `compaction_threshold`).
