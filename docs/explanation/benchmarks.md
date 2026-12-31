@@ -18,6 +18,43 @@ GCC 16.1 / AVX2 on an Intel i5-14600KF, 100,000 paths per quote, 252 steps:
 Median of three runs. The shared-path win scales with how many quotes share a
 monitoring grid; a single quote gets none of it.
 
+## Quick Bench on v0.6.0
+
+These runs use the [three interactive workloads](https://github.com/bsandham/simd_mc#interactive-benchmarks)
+from [simd_mc v0.6.0](https://github.com/bsandham/simd_mc/releases/tag/v0.6.0).
+The barrier and batch cases use 8,192 paths and 252 steps. Phoenix uses
+32,768 paths and four observations. All cases use one worker.
+
+Local timings are the median CPU time from seven runs pinned to one logical CPU
+on an Intel Core i5-14600KF under WSL2. Both environments use GCC 14.2,
+Google Benchmark 1.6.2, and `-std=c++23 -O3 -mavx2 -mfma`. The release
+and the newer comparison builds also use `-fopenmp`. Hosted ratios use median
+CPU times from three repetitions on Compiler Explorer's Intel Xeon 6975P-C.
+The old charts pin simd_mc `f5a25de` and Sobol `e5c44e4`. The new ones pin
+simd_mc `v0.6.0` and Sobol `v0.5.0`.
+
+Each ratio is the reference CPU time divided by the alternative CPU time.
+Values above 1 mean the alternative is faster. The reference is fixed lanes
+for barrier and Phoenix, and separate quotes for shared paths.
+
+| Quick Bench | Input | v0.6.0 reference ms, local | v0.6.0 alternative ms, local | Old ratio, local | v0.6.0 ratio, local | Old ratio, hosted | v0.6.0 ratio, hosted |
+|:--|--:|--:|--:|--:|--:|--:|--:|
+| [Barrier compaction](https://godbolt.org/z/e8eq14bfY) | 50 | 1.613 | 1.906 | 0.82× | 0.85× | 0.77× | 0.81× |
+| [Barrier compaction](https://godbolt.org/z/e8eq14bfY) | 85 | 1.606 | 1.968 | 0.81× | 0.82× | 0.76× | 0.80× |
+| [Barrier compaction](https://godbolt.org/z/e8eq14bfY) | 98 | 1.500 | 0.879 | 1.68× | 1.71× | 1.65× | 1.69× |
+| [Shared paths](https://godbolt.org/z/v684a7eP3) | 1 | 1.573 | 1.585 | 1.01× | 0.99× | 0.98× | 1.00× |
+| [Shared paths](https://godbolt.org/z/v684a7eP3) | 4 | 6.351 | 1.596 | 3.96× | 3.98× | 3.97× | 3.96× |
+| [Shared paths](https://godbolt.org/z/v684a7eP3) | 8 | 12.634 | 1.622 | 7.82× | 7.79× | 7.91× | 7.90× |
+| [Phoenix compaction](https://godbolt.org/z/hEh6e54WP) | 0 | 0.823 | 0.878 | 0.86× | 0.94× | 0.95× | 1.01× |
+| [Phoenix compaction](https://godbolt.org/z/hEh6e54WP) | 90 | 0.756 | 0.427 | 1.60× | 1.77× | 1.86× | 2.00× |
+| [Phoenix compaction](https://godbolt.org/z/hEh6e54WP) | 110 | 0.836 | 0.943 | 0.83× | 0.89× | 0.97× | 1.00× |
+
+The release and the [Sobol 0.5 integration branch](https://github.com/bsandham/simd_mc/tree/81a97ed452818bd18219d095c2df9c8cf1a5a224)
+are within 3% on all 18 local cases. Against the older chart snapshot,
+compact Phoenix takes about 7–10% less CPU time locally across the three
+autocall levels. The tested charts use AVX2. AVX-512 changes are outside
+these timings.
+
 ## Compact barrier batches
 
 On an Intel i5-13420H (Linux, GCC 14.2, `-O3 -mavx2 -mfma -ffast-math
