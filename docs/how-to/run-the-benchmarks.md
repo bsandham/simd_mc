@@ -15,7 +15,7 @@ Timings depend on the machine. CI has no performance thresholds. See
 
 ## Quick Bench
 
-Run the [interactive comparisons](https://github.com/bsandham/simd_mc#interactive-benchmarks)
+Run the [interactive comparisons](../explanation/interactive-benchmarks.md)
 in Compiler Explorer. The links pin the headers by commit. To run the same example
 against your checkout, install Google Benchmark (`libbenchmark-dev` on Ubuntu)
 and use the following command on an AVX2/FMA host.

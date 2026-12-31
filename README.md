@@ -37,23 +37,6 @@ The [product catalogue](docs/reference/products.md) lists the supported contract
 Structured pricing rejects incompatible sheets before simulation. If a simulated
 value exceeds the supported range, the call reports an error without repricing.
 
-## Interactive benchmarks
-
-Open a Quick Bench chart in Compiler Explorer and edit the `Arg` values to rerun it.
-Try adding `->Arg(95)` to both curves in the first example.
-
-| Benchmark | What changes |
-|---|---|
-| [Fixed lanes vs compaction](https://godbolt.org/z/e8eq14bfY) | Move the highest barrier from 50 to 98 with spot at 100. When does refilling lanes pay off? |
-| [Separate vs shared paths](https://godbolt.org/z/v684a7eP3) | Price 1, 4 or 8 quotes with the same engine, separately or in one batch. |
-| [Phoenix early redemption](https://godbolt.org/z/hEh6e54WP) | Vary the autocall level as a percentage of initial spot. Zero disables early redemption. |
-
-Compare CPU times within one run. Each pair uses the same path count. Compaction can
-change which draws reach each path, so these timings measure throughput at a fixed
-workload. These charts use simd_mc v0.6.0 and Sobol v0.5.0. See the
-[local and hosted timings](docs/explanation/benchmarks.md#quick-bench-on-v060).
-CI runs the [examples](benchmarks/quickbench) against the current checkout.
-
 ## Quick start
 
 Use GCC with libstdc++ on x86-64, C++23 and **OpenMP**, even for one worker.
@@ -118,79 +101,6 @@ with `price`; touches on the initial spot or any discrete grid date terminate it
 vanilla minus simulated zero-rebate knock-out. See the
 [supported products catalogue](docs/reference/products.md) for scope and limits.
 
-## Structured products
-
-The structured pricing API models correlated GBM assets and prices worst-of
-Phoenix notes and best/worst rainbow options on shared paths. It reports quote
-standard errors and paired differences to the first quote; observation and
-payment times are distinct. See the [contract details and usage example](docs/structured_products.md).
-
-For a fixed seed and build, changing the worker count preserves all four
-structured quote statistics. Run `./build/benchmark_structured_simd 100000 7 4`
-to [compare one and four workers](docs/explanation/benchmarking.md) and check their results.
-
-Fixed and net Phoenix pricing evaluate a known trajectory once when both
-volatilities are zero. Those quotes report `EngineUsed::Deterministic` and
-zero sampling error. The opt-in `structured::simd::price_phoenix_compact` uses
-a different random stream and packs surviving paths between observations.
-See [vectorised structured pricing](docs/explanation/vectorised-structured.md)
-for numerical checks and precision limits.
-
-The engine also supports [dated Phoenix lifecycle valuation](docs/phoenix-lifecycle.md)
-and [paired finite-bump spot delta](docs/structured_products.md). It is a
-research and prototyping tool; calendars, operational settlement, broader risk,
-market data integration and validation remain among the [production gaps](docs/production-roadmap.md).
-
-For compatible discrete barrier quotes, `price_batch` shares paths across the
-sheet. `price_batch_compact` also reuses lanes after every quote on a path has
-knocked out; it can help early-termination workloads, while bookkeeping can
-outweigh the savings. Both support covariance-aware portfolio weights. See the
-[batch API](docs/reference/api.md#price_batch_compact) for work metrics and
-random-stream details.
-
-## Why believe the numbers
-
-- **[Assembly-verified kernels.](https://bsandham.github.io/simd_mc/explanation/assembly-verification/)**
-  Vectorised `exp`, `log`, `sincos`, Sobol draws, the SIMD step counter and the compaction
-  paths are checked against generated assembly. CI checks the structured demo
-  for packed instructions and calls to scalar float math functions.
-- **Validated against closed form.** Vanilla against Black-Scholes, barriers against the
-  continuous-monitoring analytical price, knock-in via knock-in/knock-out parity, and the
-  Brownian-bridge correction cutting discrete-monitoring error 9.1x.
-- **Barrier batch measurement.** Eight compatible barrier quotes in one shared-path batch: 76.4 ms
-  versus 694.5 ms as eight separate prices (9.1x). Details and caveats in
-  [benchmark results](https://bsandham.github.io/simd_mc/explanation/benchmarks/).
-- **Tests gate it.** CTest targets on GCC in CI, including a compile-only check
-  of the AVX-512 path on hosts that cannot run it.
-
-| Feature | Verified in assembly |
-|:--|:--:|
-| `exp()` / `log()` / `sincos()` minimax polynomials | yes |
-| Digitally shifted Sobol draws | packed XOR and mantissa conversion |
-| AVX-512 `VCOMPRESSPS`, AVX2 lane permutations and SSE2 numeric shuffles | yes |
-| SIMD step counter (`IntV`) | `vpcmpd` + masked `vpsubd` |
-| Brownian bridge as a compile-time toggle | `if constexpr`, compiles to nothing |
-| Welford variance + Chan's parallel merge | yes |
-| OpenMP scaling, 1 → 4 fixed cores | 3.97x |
-
-## Read the assembly first
-
-[One monitoring step, 12 instructions](https://godbolt.org/z/xh97q4167) — the engine's
-hot loop written as plain C++ over one register's worth of lanes, with GCC's vectoriser
-saying so in the pane: `optimized: loop vectorized using 64 byte vectors`.
-
-| Source | Instructions |
-|:--|:--|
-| `spot[i] += shock` | `vaddps` |
-| `spot[i] > barrier` | `vcmpps` → `k1` |
-| `steps_left[i] = alive ? n-1 : 0` | `vpaddd {...}{k1}{z}` |
-
-12 instructions, no call, no scalar lane loop, no constant pool. Source:
-[`examples/barrier_step.cpp`](examples/barrier_step.cpp). The library's `exp`/`log`/`sincos`
-kernels are explicit SIMD and too long to read as a listing — they are checked by
-`grep` and in CI instead, see
-[assembly verification](https://bsandham.github.io/simd_mc/explanation/assembly-verification/).
-
 ## Documentation
 
 | | |
@@ -202,6 +112,7 @@ kernels are explicit SIMD and too long to read as a listing — they are checked
 | [Generated C++ reference](https://bsandham.github.io/simd_mc/api/) | every symbol, from clang (MrDocs) |
 | [Run the benchmarks](https://bsandham.github.io/simd_mc/how-to/run-the-benchmarks/) | reproduce every table |
 | [Benchmark results](docs/explanation/benchmarks.md) | barrier and batch measurements |
+| [Interactive benchmarks](docs/explanation/interactive-benchmarks.md) | Quick Bench charts to rerun in Compiler Explorer |
 | [Historical structured comparison](docs/explanation/current-comparison.md) | pre-removal scalar and SIMD timings |
 | [Vectorised structured pricing](docs/explanation/vectorised-structured.md) | SIMD scope, validation and implementation |
 | [Structured benchmarks](docs/explanation/structured-benchmarks.md) | structured-product measurements and caveats |

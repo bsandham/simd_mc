@@ -59,6 +59,7 @@ nav:
       - Architecture: explanation/architecture.md
       - Assembly verification: explanation/assembly-verification.md
       - Benchmark results: explanation/benchmarks.md
+      - Interactive benchmarks: explanation/interactive-benchmarks.md
       - How to benchmark: explanation/benchmarking.md
       - Vectorised structured pricing: explanation/vectorised-structured.md
       - Structured profiling: explanation/structured-profiling.md

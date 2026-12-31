@@ -20,7 +20,7 @@ monitoring grid; a single quote gets none of it.
 
 ## Quick Bench on v0.6.0
 
-These runs use the [three interactive workloads](https://github.com/bsandham/simd_mc#interactive-benchmarks)
+These runs use the [three interactive workloads](interactive-benchmarks.md)
 from [simd_mc v0.6.0](https://github.com/bsandham/simd_mc/releases/tag/v0.6.0).
 The barrier and batch cases use 8,192 paths and 252 steps. Phoenix uses
 32,768 paths and four observations. All cases use one worker.
