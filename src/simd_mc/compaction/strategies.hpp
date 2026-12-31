@@ -137,68 +137,60 @@ void compact_lanes_avx2(LaneRegister<V, TrackMetadata, TrackWeight>& lanes,
 #endif
 
 #ifdef __AVX512F__
-/// avx-512 hardware compaction for 16wide vectors
-/// VCOMPRESSPS for spot/weight, VPCOMPRESSD for steps_remaining
+/// AVX-512 hardware compaction for 16-wide vectors, entirely in registers:
+/// the live mask converts directly to a k-register and VCOMPRESSPS /
+/// VPCOMPRESSD pack spot, survival weight and steps_remaining with no
+/// stack buffers. Inactive tails are blended back to their cleared
+/// values (spot 0, weight 1, steps 0), matching the SSE2/AVX2 paths.
 template <typename V, bool TrackMetadata, bool TrackWeight>
 void compact_lanes_avx512(LaneRegister<V, TrackMetadata, TrackWeight>& lanes) {
     constexpr std::size_t W = V::size();
+    static_assert(W == 16, "AVX-512 lane compaction is 16-lane only");
 
-    uint16_t live_bits = 0;
-    for (std::size_t i = 0; i < W; ++i)
-        if (!lanes.needs_refill[i]) live_bits |= (1u << i);
+    const __mmask16 live_mask =
+        __builtin_bit_cast(__mmask16, !lanes.needs_refill);
+    const unsigned live_bits = static_cast<unsigned>(live_mask);
+    const int n_live = std::popcount(live_bits);
+    // Lanes at or beyond n_live are the inactive tail.
+    const __mmask16 tail_mask = static_cast<__mmask16>(0xffffu << n_live);
 
-    __mmask16 live_mask = _cvtu32_mask16(live_bits);
-    int n_live = std::popcount(live_bits);
+    lanes.spot = __builtin_bit_cast(V, _mm512_mask_blend_ps(tail_mask,
+        _mm512_maskz_compress_ps(live_mask, __builtin_bit_cast(__m512, lanes.spot)),
+        _mm512_setzero_ps()));
+    if constexpr (TrackWeight)
+        lanes.survival_weight = __builtin_bit_cast(V, _mm512_mask_blend_ps(tail_mask,
+            _mm512_maskz_compress_ps(live_mask,
+                __builtin_bit_cast(__m512, lanes.survival_weight)),
+            _mm512_set1_ps(1.0f)));
+    lanes.steps_remaining = __builtin_bit_cast(decltype(lanes.steps_remaining),
+        _mm512_mask_blend_epi32(tail_mask,
+            _mm512_maskz_compress_epi32(live_mask,
+                __builtin_bit_cast(__m512i, lanes.steps_remaining)),
+            _mm512_setzero_si512()));
 
-    // VCOMPRESSPS: spot
-    __m512 spot_raw = __builtin_bit_cast(__m512, lanes.spot);
-    alignas(64) float spot_buf[16];
-    _mm512_mask_compressstoreu_ps(spot_buf, live_mask, spot_raw);
-    for (int i = n_live; i < 16; ++i) spot_buf[i] = 0.0f;
-    lanes.spot = __builtin_bit_cast(V, _mm512_load_ps(spot_buf));
+    V positions([](auto i) { return float(i); });
+    lanes.alive = positions < V(float(n_live));
+    lanes.needs_refill = !lanes.alive;
 
-    // VCOMPRESSPS: survival_weight
-    if constexpr (TrackWeight) {
-        __m512 wt_raw = __builtin_bit_cast(__m512, lanes.survival_weight);
-        alignas(64) float wt_buf[16];
-        _mm512_mask_compressstoreu_ps(wt_buf, live_mask, wt_raw);
-        for (int i = n_live; i < 16; ++i) wt_buf[i] = 1.0f;
-        lanes.survival_weight = __builtin_bit_cast(V, _mm512_load_ps(wt_buf));
-    }
-
-    // VPCOMPRESSD: steps_remaining
-    __m512i steps_raw = __builtin_bit_cast(__m512i, lanes.steps_remaining);
-    alignas(64) int32_t steps_buf[16];
-    _mm512_mask_compressstoreu_epi32(steps_buf, live_mask, steps_raw);
-    for (int i = n_live; i < 16; ++i) steps_buf[i] = 0;
-    lanes.steps_remaining = __builtin_bit_cast(decltype(lanes.steps_remaining), _mm512_load_epi32(steps_buf));
-
-    // scalar shuffle
+    // Roles and optional metadata are per-lane bookkeeping, not numeric
+    // state; they follow the same stable survivor order.
     std::array<LaneRole, W> new_role{};
     std::array<uint64_t, W> new_path_id{};
-
     std::size_t write = 0;
     for (std::size_t read = 0; read < W; ++read) {
         if (live_bits & (1u << read)) {
-            new_role[write]    = (lanes.role[read] == LaneRole::HasPartner)
-                                    ? LaneRole::Independent
-                                    : lanes.role[read];
+            new_role[write] = lanes.role[read] == LaneRole::HasPartner
+                ? LaneRole::Independent : lanes.role[read];
             if constexpr (TrackMetadata) new_path_id[write] = lanes.path_id[read];
             ++write;
         }
     }
-    for (std::size_t i = n_live; i < W; ++i) {
+    for (std::size_t i = static_cast<std::size_t>(n_live); i < W; ++i)
         new_role[i] = LaneRole::Dead;
-    }
-    lanes.role         = new_role;
+    lanes.role = new_role;
     if constexpr (TrackMetadata) {
         lanes.path_id = new_path_id;
         lanes.partner_lane.fill(-1);
-    }
-
-    for (std::size_t i = 0; i < W; ++i) {
-        lanes.needs_refill[i] = (static_cast<int>(i) >= n_live);
-        lanes.alive[i]        = (static_cast<int>(i) < n_live);
     }
 }
 #endif
