@@ -51,7 +51,7 @@ the concepts immediately.
 With Bzlmod, point your `MODULE.bazel` at this repository:
 
 ```python
-bazel_dep(name = "simd_mc", version = "0.1.0")
+bazel_dep(name = "simd_mc", version = "0.6.0")
 git_override(
     module_name = "simd_mc",
     remote = "https://github.com/bsandham/simd_mc.git",

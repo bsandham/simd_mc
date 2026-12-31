@@ -3,7 +3,7 @@
 Prose release notes. The numerical results behind each change live in
 [docs/explanation/benchmarks.md](docs/explanation/benchmarks.md).
 
-## Unreleased
+## v0.6.0
 
 ### Changed
 
@@ -17,9 +17,10 @@ Prose release notes. The numerical results behind each change live in
   prepares its net directly. Seeded LinearMatrixShift draws on padded
   lanes change; no public API changed.
 
-- SIMD pricing uses digitally shifted Sobol draws. CMake and Bazel fetch the
-  pinned upstream library from GitHub. The normal kernel folds the Box–Muller
-  angle directly from the Sobol coordinate. Seeded SIMD prices can change.
+- SIMD pricing uses digitally shifted Sobol draws. CMake uses an installed
+  Sobol package, and Bazel supports a local module override. The normal kernel
+  folds the Box–Muller angle directly from the Sobol coordinate. Seeded SIMD
+  prices can change.
 
 - Eligible fixed-width SIMD Phoenix pricing skips completed quotes and ends a
   block once every quote completes, retaining known deferred cashflows. A quote
@@ -45,7 +46,11 @@ Prose release notes. The numerical results behind each change live in
 - Extreme batch log returns use packed double arithmetic. Zero-volatility
   bridge knock-ins evaluate the known crossing directly.
 - Discrete barrier batches evaluate terminal payoffs, portfolio weights, and
-  per-lane moments in SIMD. Four-lane numeric compaction uses SSE2 shuffles.
+  per-lane moments in SIMD and reuse serial result storage. The GBM engine
+  reduces per-step lane bookkeeping. Compaction keeps AVX-512 lane order in
+  registers, uses a smaller AVX2 permutation table, and uses SSE2 shuffles
+  for four-lane numeric data. Compact Phoenix pricing packs surviving paths
+  in place.
 
 ### Added
 
@@ -63,7 +68,7 @@ Prose release notes. The numerical results behind each change live in
   two-asset shared-schedule sheets. It uses a separate random stream; the standard route remains available.
 
 - Single-asset American vanilla call and put pricing with a CRR GBM lattice.
-- General scalar shared-path GBM pricing for Phoenix notes and rainbow options, with
+- Shared-path GBM pricing for supported Phoenix notes and rainbow options, with
   paired quote-difference errors and finite-bump spot delta. Dated Phoenix
   valuation replays historical fixings and separates known unpaid cashflows.
   See [structured pricing](docs/structured_products.md), [lifecycle valuation](docs/phoenix-lifecycle.md)
@@ -76,14 +81,14 @@ Prose release notes. The numerical results behind each change live in
   bit-identical for any worker count. See
   [vectorised structured pricing](docs/explanation/vectorised-structured.md).
 - Structured benchmark harness `benchmarks/benchmark_structured_simd.cpp`:
-  reports scalar-versus-vectorised ratios, ns and reference cycles per path, and a
-  provenance header; checks agreement between the two engines. See [how to benchmark](docs/explanation/benchmarking.md).
+  compares worker counts, reports timings and checks that seeded statistics
+  agree. See [how to benchmark](docs/explanation/benchmarking.md).
 - CMake package installation and the `simd_mc::simd_mc` imported target.
 
-- `simd_mc::analytic` (header `simd_mc/analytic/barrier.hpp`): a closed-form
-  down-and-out call for continuous monitoring, and a BGK shifted-barrier
-  approximation for discretely monitored contracts, so a caller can skip the
-  simulation when the discreteness correction is immaterial. Covered by
+- `simd_mc::analytic` (header `simd_mc/analytic/barrier.hpp`): closed forms for
+  continuously monitored down-and-out calls and puts and up-and-out calls.
+  The down-and-out call also has a BGK shifted-barrier approximation for
+  discrete monitoring. Covered by
   `test_analytic`, which checks it against the Monte Carlo engine in units of the
   engine's own standard error.
 

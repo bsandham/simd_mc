@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(simd_mc LANGUAGES CXX)
+project(simd_mc VERSION 0.6.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -26,12 +26,19 @@ target_compile_options(simd_mc INTERFACE
 
 install(TARGETS simd_mc EXPORT simd_mcTargets)
 install(DIRECTORY src/simd_mc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/simd_mc)
 install(EXPORT simd_mcTargets NAMESPACE simd_mc::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
 configure_package_config_file(cmake/simd_mcConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfig.cmake
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfigVersion.cmake
+    COMPATIBILITY SameMinorVersion
+    ARCH_INDEPENDENT)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/simd_mcConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/simd_mc)
 
 add_executable(main src/main.cpp)
