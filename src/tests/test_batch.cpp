@@ -116,6 +116,35 @@ int main() {
                    .strike = 100.0f}
     };
     const std::array weights{1.0, -1.0, 0.0, 0.0};
+    // Seed reproducibility through the Sobol pricing path: the same seed
+    // reproduces every quote bit-for-bit and a different seed moves at
+    // least one price. At n_paths=8193 the chunk count
+    // min(threads*4, 1+(n_paths-1)/4096) is 3 for both 1 and 4 threads, so
+    // the two also agree bit-for-bit; that invariance holds only while the
+    // path cap pins the chunk count (n_paths <= 16384) — above that the
+    // chunk count, hence the seeded partition, depends on n_threads by
+    // design, so do not assert thread-invariance at large n_paths.
+    for (const auto price_sheet : {price_batch, price_batch_paired, price_batch_compact}) {
+        auto seeded = config;
+        seeded.seed = 12345;
+        seeded.n_threads = 1;
+        const auto first = price_sheet(models::GBM{.volatility = 0.20f}, quotes, seeded, weights);
+        const auto repeat = price_sheet(models::GBM{.volatility = 0.20f}, quotes, seeded, weights);
+        seeded.n_threads = 4;
+        const auto threaded = price_sheet(models::GBM{.volatility = 0.20f}, quotes, seeded, weights);
+        seeded.seed = 54321;
+        seeded.n_threads = 1;
+        const auto reseeded = price_sheet(models::GBM{.volatility = 0.20f}, quotes, seeded, weights);
+        bool moved = false;
+        for (std::size_t q = 0; q < quotes.size(); ++q) {
+            assert(first.quotes[q].price == repeat.quotes[q].price);
+            assert(first.quotes[q].std_error == repeat.quotes[q].std_error);
+            assert(first.quotes[q].price == threaded.quotes[q].price);
+            assert(first.quotes[q].std_error == threaded.quotes[q].std_error);
+            moved = moved || first.quotes[q].price != reseeded.quotes[q].price;
+        }
+        assert(moved);
+    }
     auto batch = price_batch(models::GBM{.volatility = 0.20f}, quotes,
                              config, weights);
     assert(batch.quotes.size() == quotes.size());
